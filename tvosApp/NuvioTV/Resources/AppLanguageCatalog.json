@@ -31356,6 +31356,8 @@
     "tvos_settings_auto_play_next_after_end_subtitle": "Play the next episode after the current episode fully ends. You can cancel from the Next Episode prompt.",
     "tvos_settings_prepare_next_episode_at": "Prepare Next Episode At",
     "tvos_settings_prepare_next_episode_at_subtitle": "Find and resolve the next episode's stream once this much of the current one has played, so it starts right away. After a seek past the point it waits 10 s of playback. Off prepares it near the end.",
+    "tvos_settings_next_episode_countdown_at_credits_subtitle": "With Auto-Play Next Episode on, count down on the Next Episode card and start it when the end credits begin (or at the end without them). Off starts it only after the episode ends.",
+    "player_next_episode_countdown_accessibility": "Next episode in %d seconds",
     "tvos_settings_auto_play_next_episode": "Auto-Play Next Episode",
     "tvos_settings_auto_play_next_subtitle": "Play the next episode automatically after the selected countdown. Off keeps the Next Episode card with a manual Play.",
     "tvos_settings_auto_select_stream": "Auto Select Stream",

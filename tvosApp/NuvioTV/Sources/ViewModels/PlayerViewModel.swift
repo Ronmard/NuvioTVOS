@@ -448,9 +448,13 @@ class PlayerViewModel: ObservableObject {
     /// Whether the Next Episode card is visible (near the end of an episode
     /// that has a follow-up).
     @Published var showNextEpisodeCard: Bool = false
-    /// Retained for compatibility with the card API; autoplay is performed
-    /// only after the backend reports genuine end-of-media.
+    /// Whole seconds left in "Countdown Before Next Episode", nil outside the countdown. With the
+    /// setting Off (the default) autoplay waits for genuine end-of-media, as before.
     @Published var nextEpisodeCountdown: Int?
+    /// 0...1 through the countdown, for the clockwise ring on the Next Episode card.
+    @Published var nextEpisodeCountdownProgress: Double?
+    /// The "Countdown Before Next Episode" length in seconds, 0 for Off.
+    private var nextEpisodeCountdownLength = NextEpisodeCountdown.defaultSeconds
     /// Cancellation applies only to the currently configured episode.
     @Published private(set) var isAutoPlayCancelled = false
     /// True while the next episode's stream is being resolved and loaded, so the
@@ -1862,6 +1866,7 @@ class PlayerViewModel: ObservableObject {
         self.showNextEpisodeCard = false
         cancelPreResolvedNextEpisode()
         self.nextEpisodeCountdown = nil
+        self.nextEpisodeCountdownProgress = nil
         self.autoHiddenNextEpisodeCard = false
         self.nextEpisodeAutoHideDeadline = nil
         self.nextEpisodeAutoPlayDeadline = nil
@@ -2308,6 +2313,8 @@ class PlayerViewModel: ObservableObject {
         autoPlayNextCountdownSeconds = max(1, autoPlayCountdownSeconds)
         prepareGate = NextEpisodePrepareGate(percent: NextEpisodePrepareGate.sanitized(
             ProfileSettings.current.object(forKey: SettingsKey.prepareNextEpisodePercent) as? Int))
+        nextEpisodeCountdownLength = NextEpisodeCountdown.sanitized(
+            ProfileSettings.current.object(forKey: SettingsKey.nextEpisodeCountdownSeconds) as? Int)
         resolveNextStream = resolver
         self.allowsManualEpisodeSelection = allowsManualEpisodeSelection
         self.isCurrentPlayerSurface = isCurrentPlayerSurface
@@ -2316,6 +2323,7 @@ class PlayerViewModel: ObservableObject {
         autoHiddenNextEpisodeCard = false
         showNextEpisodeCard = false
         nextEpisodeCountdown = nil
+        nextEpisodeCountdownProgress = nil
         nextEpisodeAutoHideDeadline = nil
         nextEpisodeAutoPlayDeadline = nil
         isAutoPlayCancelled = false
@@ -2513,6 +2521,23 @@ class PlayerViewModel: ObservableObject {
             preResolveNextEpisodeStreamIfNeeded(for: next)
         }
 
+        if let countdown = activeNextEpisodeCountdown(for: next) {
+            if countdown.shouldSwitch {
+                clearNextEpisodeCountdown()
+                print("[NextEpisode] Countdown finished: starting the next episode")
+                advance()
+                return
+            }
+            // The card stays up for the whole countdown, controls or not; Cancel stops it.
+            if !showNextEpisodeCard { showNextEpisodeCard = true }
+            autoHiddenNextEpisodeCard = false
+            nextEpisodeAutoHideDeadline = nil
+            if nextEpisodeCountdown != countdown.secondsLeft { nextEpisodeCountdown = countdown.secondsLeft }
+            if nextEpisodeCountdownProgress != countdown.progress { nextEpisodeCountdownProgress = countdown.progress }
+            return
+        }
+        clearNextEpisodeCountdown()
+
         guard shouldPresentNextEpisodeCard else {
             clearNextEpisodeCard()
             return
@@ -2596,9 +2621,54 @@ class PlayerViewModel: ObservableObject {
         return time.remaining <= Self.nextCardLeadSeconds
     }
 
+    /// The countdown before the next episode (`NextEpisodeCountdown`) at the current position, nil
+    /// when it is off, cancelled, not yet due, or the next episode cannot start on its own. It ends at
+    /// the start of the ending, unless a post-credits scene follows it, otherwise at the end.
+    private func activeNextEpisodeCountdown(for next: NuvioVideo) -> NextEpisodeCountdown.State? {
+        guard nextEpisodeCountdownLength > 0,
+              autoPlayNextEnabled,
+              !isAutoPlayCancelled,
+              !isLiveStream,
+              watchPartyPlayerBridge == nil,
+              !isScrubbing,
+              status == .playing || status == .paused,
+              EpisodeReleasePolicy.hasAired(next.released) || EpisodeReleasePolicy.isAiringToday(next.released)
+        else { return nil }
+        let endingInterval = effectiveSkipIntervals.first(where: \.isEnding)
+        let postCredits = endingInterval?.followingPostCreditsScene(intervals: effectiveSkipIntervals, duration: time.duration)
+        return NextEpisodeCountdown.state(
+            position: time.current,
+            duration: time.duration,
+            endingStart: postCredits == nil ? endingInterval?.startTime : nil,
+            seconds: nextEpisodeCountdownLength
+        )
+    }
+
+    /// Seconds from the current position to where the next episode starts on its own: the
+    /// countdown's switch point when the countdown is on, otherwise the end of the episode.
+    private func secondsUntilNextEpisodeSwitch() -> TimeInterval? {
+        guard time.duration > 0 else { return nil }
+        guard nextEpisodeCountdownLength > 0, autoPlayNextEnabled, !isAutoPlayCancelled else {
+            return time.remaining
+        }
+        let endingInterval = effectiveSkipIntervals.first(where: \.isEnding)
+        let postCredits = endingInterval?.followingPostCreditsScene(intervals: effectiveSkipIntervals, duration: time.duration)
+        guard let switchTime = NextEpisodeCountdown.switchTime(
+            duration: time.duration,
+            endingStart: postCredits == nil ? endingInterval?.startTime : nil
+        ) else { return time.remaining }
+        return max(0, switchTime - time.current)
+    }
+
+    private func clearNextEpisodeCountdown() {
+        if nextEpisodeCountdown != nil { nextEpisodeCountdown = nil }
+        if nextEpisodeCountdownProgress != nil { nextEpisodeCountdownProgress = nil }
+    }
+
     private func clearNextEpisodeCard() {
         if showNextEpisodeCard { showNextEpisodeCard = false }
         if nextEpisodeCountdown != nil { nextEpisodeCountdown = nil }
+        if nextEpisodeCountdownProgress != nil { nextEpisodeCountdownProgress = nil }
         autoHiddenNextEpisodeCard = false
         nextEpisodeAutoHideDeadline = nil
         nextEpisodeAutoPlayDeadline = nil
@@ -2630,10 +2700,10 @@ class PlayerViewModel: ObservableObject {
         let episodeId = next.id
         preResolvedNextEpisodeId = episodeId
         preResolvedNextStream = nil
-        // Playback continues while this runs, so a slow add-on may answer up to the end of the
-        // episode (hard cap 120 s) instead of the manual 12 s.
-        let wait = StreamCollectionWait.nextEpisode(
-            secondsUntilEpisodeEnd: time.duration > 0 ? time.remaining : nil)
+        // Playback continues while this runs, so a slow add-on may answer up to the switch (hard
+        // cap 120 s) instead of the manual 12 s: the end of the episode, or with the countdown on,
+        // the start of the ending where it switches.
+        let wait = StreamCollectionWait.nextEpisode(secondsUntilEpisodeEnd: secondsUntilNextEpisodeSwitch())
 
         preResolvedNextEpisodeTask = Task { @MainActor [weak self] in
             guard let self else { return nil }
@@ -2999,6 +3069,7 @@ class PlayerViewModel: ObservableObject {
     func cancelAutoPlay() {
         isAutoPlayCancelled = true
         nextEpisodeCountdown = nil
+        nextEpisodeCountdownProgress = nil
         nextEpisodeAutoPlayDeadline = nil
     }
 
@@ -3056,6 +3127,7 @@ class PlayerViewModel: ObservableObject {
         showPauseOverlay = false
         loadingStepMessage = L10n.string("player_searching_sources", fallback: "Searching sources…")
         nextEpisodeCountdown = nil
+        nextEpisodeCountdownProgress = nil
         nextEpisodeAutoHideDeadline = nil
         nextEpisodeAutoPlayDeadline = nil
         autoHiddenNextEpisodeCard = false
@@ -3290,6 +3362,7 @@ class PlayerViewModel: ObservableObject {
         lastAdvancedEpisodeId = nil
         showNextEpisodeCard = false
         nextEpisodeCountdown = nil
+        nextEpisodeCountdownProgress = nil
         autoHiddenNextEpisodeCard = false
         nextEpisodeAutoHideDeadline = nil
         nextEpisodeAutoPlayDeadline = nil
@@ -3509,6 +3582,7 @@ class PlayerViewModel: ObservableObject {
         showPauseOverlay = false
         showNextEpisodeCard = false
         nextEpisodeCountdown = nil
+        nextEpisodeCountdownProgress = nil
         autoHiddenNextEpisodeCard = false
         nextEpisodeAutoHideDeadline = nil
         nextEpisodeAutoPlayDeadline = nil
