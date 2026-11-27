@@ -2832,6 +2832,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     private var softwareFrameExtractorCleanupGeneration: UInt64 = 0
     private var currentDialogueMode: EnhanceDialogueMode = .off
     private var currentReduceLoud: Bool = false
+    /// The `objectAudioRendering` the current load asked for, for the audio-path log line.
+    private var requestedObjectAudioRendering: ObjectAudioRendering = .off
+    private var lastAudioPathLogMessage: String?
     private let hybridThumbnailIndex = HybridSeekThumbnailIndex()
     private let seekPreviewLaneHost = SeekPreviewLaneHost()
     /// When the current pause began; Aether releases its held source connection 5 s into one.
@@ -4755,6 +4758,20 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             }
             .store(in: &cancellables)
 
+        // One diagnostic line per audio track / route change. Debounced so the intermediate states a
+        // route rebuild passes through (delivery set before its label) collapse into the settled one.
+        Publishers.CombineLatest4(
+            engine.$activeAudioTrackIndex,
+            engine.$audioDelivery,
+            engine.$activeAudioDecoder,
+            engine.$audioTracks
+        )
+        .debounce(for: .milliseconds(400), scheduler: DispatchQueue.main)
+        .sink { [weak self] _ in
+            self?.logAudioPathIfChanged()
+        }
+        .store(in: &cancellables)
+
         engine.$subtitleTracks
             .receive(on: DispatchQueue.main)
             .sink { [weak self] tracks in
@@ -5447,6 +5464,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let upscalesFullHDVideo = upscaleConfig.upscalesFullHDVideo
         let losslessAudioBridge = ProfileSettings.current.bool(forKey: SettingsKey.losslessAudioBridge)
         let initialAudioShaping = currentAudioShaping()
+        // Read the active profile for each load; unsupported sources keep the normal bridge.
+        let objectAudioRendering = SpatialAudioSettings.rendering()
+        requestedObjectAudioRendering = objectAudioRendering
+        lastAudioPathLogMessage = nil
         // Bound find_stream_info probe budget for remote VOD streams (#68, #461).
         // The 50 MiB default reads over the network to completion for sparse attachments (fonts, cover art),
         // adding ~6-8s of startup latency. Bounding to 8 MiB / 5s safely resolves all video/audio tracks
@@ -5476,8 +5497,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             panelIsInHDRMode: panelInHDR,
             panelPresentsDolbyVision: panelPresentsDV,
             audioBridgeMode: losslessAudioBridge ? .lossless : .surroundCompat,
-            // Read the active profile for each load; unsupported sources keep the normal bridge.
-            objectAudioRendering: SpatialAudioSettings.rendering(),
+            objectAudioRendering: objectAudioRendering,
             isLive: isLive,
             liveJoinProfile: isLive ? .fastZap : .standard,
             liveStartupGraceSeconds: isLive ? 0.5 : nil,
@@ -5847,6 +5867,30 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             compressor: compressor,
             loudnessTargetLUFS: targetLUFS,
             lfeMixDB: lfeMixDB
+        )
+    }
+
+    /// Logs the audio path the engine settled on for the active track (`AudioPathDiagnostics`), once per
+    /// distinct result, as a warning when a TrueHD Atmos / DTS:X track missed the spatial render.
+    private func logAudioPathIfChanged() {
+        guard engine.audioDelivery != .none else { return }
+        let track = engine.audioTracks.first(where: { $0.id == engine.activeAudioTrackIndex })
+        let report = AudioPathDiagnostics.report(AudioPathDiagnostics.Input(
+            track: track.map(AudioPathDiagnostics.TrackFacts.init),
+            delivery: engine.audioDelivery,
+            pipeline: engine.activeAudioDecoder,
+            requested: requestedObjectAudioRendering,
+            shaping: currentAudioShaping(),
+            osSupportsRendering: SpatialAudioSettings.isSupported,
+            trueHDTraitBuiltIn: AetherEngine.OptionalComponent.trueHDObjectAudio.isBuiltIn,
+            dtsxTraitBuiltIn: AetherEngine.OptionalComponent.dtsxObjectAudio.isBuiltIn
+        ))
+        guard report.message != lastAudioPathLogMessage else { return }
+        lastAudioPathLogMessage = report.message
+        PlaybackDiagnosticLogStore.shared.append(
+            source: "AudioPath",
+            message: report.message,
+            systemLogLevel: report.warning == nil ? .notice : .warning
         )
     }
 
