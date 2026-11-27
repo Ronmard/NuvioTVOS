@@ -434,6 +434,61 @@ final class ActionPlaybackSessionTests: XCTestCase {
             return XCTFail("A short replacement must still be rejected for ordinary episodes")
         }
     }
+    // MARK: Countdown Before Next Episode
+
+    @MainActor
+    private func configureCountdownModel(seconds: Int, onResolve: @escaping () -> Void) -> PlayerViewModel {
+        ProfileSettings.current.set(seconds, forKey: SettingsKey.nextEpisodeCountdownSeconds)
+        let model = makeModel(isAction: false)
+        model.reloadCurrentStream = nil
+        let next = NuvioVideo(id: "tt-action-session:1:2", title: "Two", season: 1, episode: 2,
+                              released: "2024-01-01T00:00:00.000Z")
+        model.configureNextEpisode(
+            episodes: [episode, next], current: episode,
+            autoPlayEnabled: true, autoPlayCountdownSeconds: 10
+        ) { _, _ in
+            onResolve()
+            return nil
+        }
+        return model
+    }
+
+    @MainActor
+    func testCountdownRunsBeforeTheEndAndStartsTheNextEpisode() async {
+        // The near-the-end pre-resolve calls the resolver too, so it is not a one-shot expectation.
+        let resolved = expectation(description: "the next episode is resolved")
+        resolved.assertForOverFulfill = false
+        let model = configureCountdownModel(seconds: 5) { resolved.fulfill() }
+        defer { model.shutdown() }
+
+        // 24 min episode, no ending marker: the countdown runs over the last 5 s.
+        let early = sample(duration: 1_440_000, position: 1_420_000)
+        for _ in 0..<6 { model.pollForTesting(using: early) }
+        XCTAssertNil(model.nextEpisodeCountdown, "Not due 20 s before the end")
+
+        let counting = sample(duration: 1_440_000, position: 1_436_500)
+        for _ in 0..<3 { model.pollForTesting(using: counting) }
+        XCTAssertEqual(model.nextEpisodeCountdown, 4)
+        XCTAssertEqual(model.nextEpisodeCountdownProgress ?? -1, 0.3, accuracy: 0.001)
+        XCTAssertTrue(model.showNextEpisodeCard)
+
+        XCTAssertFalse(model.isAdvancingEpisode)
+        let atSwitch = sample(duration: 1_440_000, position: 1_439_980)
+        model.pollForTesting(using: atSwitch)
+        XCTAssertTrue(model.isAdvancingEpisode, "The countdown reaching the switch point starts the next episode")
+        XCTAssertNil(model.nextEpisodeCountdown)
+        await fulfillment(of: [resolved], timeout: 2)
+    }
+
+    @MainActor
+    func testCountdownOffKeepsTodaysBehaviour() {
+        let model = configureCountdownModel(seconds: 0) { XCTFail("Off must not start the next episode before the end") }
+        defer { model.shutdown() }
+        let counting = sample(duration: 1_440_000, position: 1_436_500)
+        for _ in 0..<6 { model.pollForTesting(using: counting) }
+        XCTAssertNil(model.nextEpisodeCountdown)
+        XCTAssertNil(model.nextEpisodeCountdownProgress)
+    }
 }
 
 final class PlayerControlsSettingsTests: XCTestCase {

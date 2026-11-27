@@ -3101,6 +3101,9 @@ struct NextEpisodeOverlay: View {
     let isAutoPlayCancelled: Bool
     /// The series plays in shuffle: this is a random episode, not the following one.
     var isShuffled: Bool = false
+    /// "Countdown Before Next Episode": whole seconds left and 0...1 progress, nil outside it.
+    var countdownSeconds: Int? = nil
+    var countdownProgress: Double? = nil
 
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadiusSetting = AppCardStyle.defaultCornerRadiusRaw
     @AppStorage(SettingsKey.blurUnwatchedEpisodes) private var blurUnwatchedEpisodes = false
@@ -3208,6 +3211,13 @@ struct NextEpisodeOverlay: View {
                     .progressViewStyle(CircularProgressViewStyle(tint: isFocused ? .black : .white))
                     .scaleEffect(0.9)
                 Text(L10n.string("player_starting", fallback: "Starting…"))
+            } else if isPlayable, let countdownSeconds, let countdownProgress {
+                NextEpisodeCountdownRing(
+                    seconds: countdownSeconds,
+                    progress: countdownProgress,
+                    tint: isFocused ? .black : .white
+                )
+                Text(L10n.string("action_play", fallback: "Play"))
             } else {
                 Image(systemName: isPlayable ? "play.fill" : "calendar")
                     .font(.system(size: 22, weight: .bold))
@@ -3226,6 +3236,38 @@ struct NextEpisodeOverlay: View {
                     .overlay(Capsule().strokeBorder(Color.white.opacity(0.4), lineWidth: 1))
             }
         }
+    }
+}
+
+/// The countdown before the next episode: a ring that fills clockwise from twelve o'clock as the
+/// switch approaches, with the seconds left inside.
+struct NextEpisodeCountdownRing: View {
+    let seconds: Int
+    let progress: Double
+    let tint: Color
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(tint.opacity(0.28), lineWidth: 4)
+            Circle()
+                .trim(from: 0, to: min(max(progress, 0), 1))
+                .stroke(tint, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                // Trim starts at three o'clock and runs clockwise; turn it to start at twelve.
+                .rotationEffect(.degrees(-90))
+                .animation(.linear(duration: 0.5), value: progress)
+            Text("\(seconds)")
+                .font(.system(size: 17, weight: .bold))
+                .monospacedDigit()
+                .foregroundColor(tint)
+        }
+        .frame(width: 38, height: 38)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L10n.format(
+            "player_next_episode_countdown_accessibility",
+            fallback: "Next episode in %d seconds",
+            seconds
+        ))
     }
 }
 

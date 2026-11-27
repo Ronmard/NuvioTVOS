@@ -419,6 +419,8 @@ enum SettingsKey {
     static let streamListHeight = "nuvio.tv.settings.playback.streamListHeight"
     static let autoPlayNext = "nuvio.tv.settings.playback.autoPlayNext"
     static let autoPlayNextCountdown = "nuvio.tv.settings.playback.autoPlayNextCountdown"
+    /// Separate from `autoPlayNextCountdown`, which syncs as the add-on auto-play timeout (default 10).
+    static let nextEpisodeCountdownSeconds = "nuvio.tv.settings.playback.nextEpisodeCountdownSeconds"
     static let autoSkipIntro = "nuvio.tv.settings.playback.autoSkipIntro"
     static let autoSkipRecap = "nuvio.tv.settings.playback.autoSkipRecap"
     static let autoSkipOutro = "nuvio.tv.settings.playback.autoSkipOutro"
@@ -578,7 +580,7 @@ enum SettingsKey {
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
         streamListHideAddonName, streamListHideDescription, streamListSymbolIcons,
         streamListDetailSize, streamListBadgeSize, streamListLogoSize, streamListSpacing, streamListHeight,
-        autoPlayNext, autoPlayNextCountdown, autoSkipIntro, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
+        autoPlayNext, autoPlayNextCountdown, nextEpisodeCountdownSeconds, autoSkipIntro, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
         focusedPosterBackdropEnabled, focusedPosterBackdropDelay, audioLanguage,
         subtitleLanguages, subtitleLanguage, subtitleLanguageSecondary, subtitleLanguageTertiary,
         forcedSubtitles, preferExternalSubtitles, preferredSubtitleFormat, subtitleSize, frameRateMatching, networkCache, hybridDiskCacheEnabled, hybridDiskCacheLimitGB, playbackTrackSelections, showAudioLanguages,
@@ -12903,6 +12905,7 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.streamSortOption) private var streamSortOption = StreamSortOption.quality.rawValue
     @AppStorage(SettingsKey.recommendedStreamSort) private var recommendedStreamSort = false
     @AppStorage(SettingsKey.autoPlayNext) private var autoPlayNext = true
+    @AppStorage(SettingsKey.nextEpisodeCountdownSeconds) private var nextEpisodeCountdownSeconds = NextEpisodeCountdown.defaultSeconds
     @AppStorage(SettingsKey.autoSkipIntro) private var autoSkipIntro = false
     @AppStorage(SettingsKey.autoSkipRecap) private var autoSkipRecap = false
     @AppStorage(SettingsKey.autoSkipOutro) private var autoSkipOutro = false
@@ -13293,6 +13296,23 @@ private struct PlaybackSettingsView: View {
                     isOn: $autoPlayNext,
                     accentColor: accentColor
                 )
+
+                SettingsOptionRow(
+                    title: L10n.string("tvos_settings_next_episode_countdown", fallback: "Next Episode Countdown"),
+                    subtitle: L10n.string(
+                        "tvos_settings_next_episode_countdown_at_credits_subtitle",
+                        fallback: "With Auto-Play Next Episode on, count down on the Next Episode card and start it when the end credits begin (or at the end without them). Off starts it only after the episode ends."
+                    ),
+                    selection: Binding(
+                        get: { NextEpisodeCountdown.label(forSeconds: NextEpisodeCountdown.sanitized(nextEpisodeCountdownSeconds)) },
+                        set: { nextEpisodeCountdownSeconds = NextEpisodeCountdown.seconds(fromLabel: $0) }
+                    ),
+                    options: NextEpisodeCountdown.options.map(NextEpisodeCountdown.label(forSeconds:)),
+                    accentColor: accentColor,
+                    optionLabel: { $0 == "Off" ? L10n.optionLabel($0) : $0 }
+                )
+                .disabled(!autoPlayNext)
+                .opacity(autoPlayNext ? 1 : 0.46)
 
                 SettingsToggleRow(
                     title: L10n.string("tvos_settings_post_play_recommendations", fallback: "Post-Play Recommendations"),

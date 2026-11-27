@@ -819,8 +819,9 @@ extension PlayerView {
 
     @ViewBuilder
     var nextEpisodeLayer: some View {
-        // Next-episode prompt, shown near the end. Auto-play occurs only
-        // after the current episode reaches genuine end-of-media.
+        // Next-episode prompt, shown near the end. With "Countdown Before Next
+        // Episode" on it counts down on the card and starts the next episode at
+        // the ending; otherwise auto-play waits for genuine end-of-media.
         if viewModel.showNextEpisodeCard
             && !viewModel.postPlayState.isVisible
             && !viewModel.showSettingsPanel
@@ -845,7 +846,9 @@ extension PlayerView {
                         isAdvancing: viewModel.isAdvancingEpisode,
                         isFocused: nextEpisodeFocused,
                         isAutoPlayCancelled: viewModel.isAutoPlayCancelled,
-                        isShuffled: viewModel.isShufflingEpisodes
+                        isShuffled: viewModel.isShufflingEpisodes,
+                        countdownSeconds: viewModel.nextEpisodeCountdown,
+                        countdownProgress: viewModel.nextEpisodeCountdownProgress
                     )
                 }
                 .buttonStyle(PosterCardButtonStyle())
