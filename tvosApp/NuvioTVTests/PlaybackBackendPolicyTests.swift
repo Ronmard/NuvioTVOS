@@ -2327,7 +2327,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         XCTAssertTrue(showResult.allowAutomaticFallback)
     }
 
-    func testAutoEngineSelectsMPVForAnimeMetadata() {
+    func testAutoEngineSelectsAetherForAnimeMetadata() {
         let animeResult = PlaybackBackendPolicy.resolve(
             .init(
                 urlString: "https://cdn.example/stream/12345.mkv",
@@ -2341,11 +2341,12 @@ final class PlaybackBackendPolicyTests: XCTestCase {
                 isAnime: true
             )
         )
-        XCTAssertEqual(animeResult.backend, .mpv)
-        XCTAssertTrue(animeResult.reason.contains("Anime content detected"))
+        XCTAssertEqual(animeResult.backend, .aether)
+        XCTAssertTrue(animeResult.allowAutomaticFallback, "MPVKit stays the fallback on a terminal error")
+        XCTAssertFalse(animeResult.reason.contains("Anime"))
     }
 
-    func testAutoEngineSelectsMPVForAnimeReleaseGroups() {
+    func testAutoEngineSelectsAetherForAnimeReleaseGroups() {
         let subsPleaseResult = PlaybackBackendPolicy.resolve(
             .init(
                 urlString: "https://cdn.example/stream/play",
@@ -2359,8 +2360,8 @@ final class PlaybackBackendPolicyTests: XCTestCase {
                 isAnime: false
             )
         )
-        XCTAssertEqual(subsPleaseResult.backend, .mpv)
-        XCTAssertTrue(subsPleaseResult.reason.contains("Anime content detected"))
+        XCTAssertEqual(subsPleaseResult.backend, .aether)
+        XCTAssertTrue(subsPleaseResult.allowAutomaticFallback)
 
         let eraiRawsResult = PlaybackBackendPolicy.resolve(
             .init(
@@ -2375,8 +2376,63 @@ final class PlaybackBackendPolicyTests: XCTestCase {
                 isAnime: false
             )
         )
-        XCTAssertEqual(eraiRawsResult.backend, .mpv)
-        XCTAssertTrue(eraiRawsResult.reason.contains("Anime content detected"))
+        XCTAssertEqual(eraiRawsResult.backend, .aether)
+        XCTAssertTrue(eraiRawsResult.allowAutomaticFallback)
+    }
+
+    /// Removing the Auto anime rule leaves every other route to MPVKit as it was, anime included.
+    func testAnimeKeepsTheOtherMPVRoutesInAuto() {
+        func anime(
+            url: String = "https://cdn.example/stream/12345.mkv",
+            audio: String? = nil,
+            setting: PlayerEngineSetting = .auto,
+            amplification: Bool = false,
+            ass: PlaybackASSMode = .off
+        ) -> PlaybackBackendPolicy.Result {
+            PlaybackBackendPolicy.resolve(
+                .init(
+                    urlString: url,
+                    separateAudioURL: audio,
+                    streamName: "[SubsPlease] Frieren - 01 (1080p)",
+                    streamDescription: nil,
+                    filename: "[SubsPlease] Frieren - 01.mkv",
+                    engineSetting: setting,
+                    requiresMPVAudioControls: amplification,
+                    assMode: ass,
+                    isAnime: true
+                )
+            )
+        }
+
+        XCTAssertEqual(anime().backend, .aether)
+
+        let separateAudio = anime(audio: "https://cdn.example/stream/12345-audio.m4a")
+        XCTAssertEqual(separateAudio.backend, .mpv)
+        XCTAssertEqual(separateAudio.reason, "Separate audio URL requires MPVKit")
+
+        let scale = anime(ass: .scale)
+        XCTAssertEqual(scale.backend, .mpv)
+        XCTAssertEqual(scale.reason, "ASS Scale uses MPV for anime content")
+
+        let forced = anime(setting: .mpv)
+        if PlaybackEngineCapabilities.mpv.supportsDirectHTTPS {
+            XCTAssertEqual(forced.backend, .mpv)
+            XCTAssertEqual(forced.reason, "Player Engine forced MPVKit")
+        }
+
+        let amplified = anime(amplification: true)
+        if PlaybackEngineCapabilities.mpv.supportsDirectHTTPS {
+            XCTAssertEqual(amplified.backend, .mpv)
+            XCTAssertEqual(amplified.reason, "Audio amplification requires MPVKit")
+        } else {
+            XCTAssertEqual(amplified.backend, .aether)
+        }
+
+        // A local (non-remote) source still allows the MPVKit fallback; only remote HTTPS without MPV
+        // HTTPS support turns it off, exactly as for a non-anime show.
+        let local = anime(url: "http://127.0.0.1:51660/stream/url_v2_abc")
+        XCTAssertEqual(local.backend, .aether)
+        XCTAssertTrue(local.allowAutomaticFallback)
     }
 
     func testNuvioMetaAnimeDetection() {

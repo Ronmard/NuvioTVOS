@@ -250,14 +250,8 @@ enum PlaybackBackendPolicy {
                     statusMessage: nil
                 )
             }
-            if isAnime {
-                return Result(
-                    backend: .mpv,
-                    allowAutomaticFallback: true,
-                    reason: "Auto: Anime content detected, routing to MPVKit for ASS/typesetting support",
-                    statusMessage: nil
-                )
-            }
+            // Anime is not routed to MPVKit here: it takes AetherEngine like other shows, with the
+            // ordinary MPVKit fallback. ASS Scale (above) still sends anime to MPVKit.
             if isLiveOrSports {
                 return Result(
                     backend: .aether,
