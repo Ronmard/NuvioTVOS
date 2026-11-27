@@ -503,7 +503,8 @@ class PlayerViewModel: ObservableObject {
     private var preResolvedNextEpisodeTask: Task<PreparedNextStream?, Never>?
     private var preResolvedNextEpisodeId: String?
     private var preResolvedNextStream: PreparedNextStream?
-    private var preResolvedStreamWarmToken: UUID?
+    /// The prepared next episode's head start (prewarmed bytes and saved range check).
+    private var preResolvedWarmth: PreparedStreamWarmth?
     /// While a next-episode resolver is outstanding, engine polls still describe
     /// the previous episode and must not mark that old frame as the new load.
     private var pendingAdvanceResolutionGeneration: UInt64?
@@ -1214,11 +1215,8 @@ class PlayerViewModel: ObservableObject {
         subtitleFetchTask?.cancel()
         scrubThumbnailTask?.cancel()
         preResolvedNextEpisodeTask?.cancel()
-        if let url = preResolvedNextStream?.url {
-            AetherEngine.discardPrewarmedSource(url: url)
-        }
-        if let token = preResolvedStreamWarmToken {
-            PlaybackStreamCacheManager.discardRangeProbeMemo(token: token)
+        if let warmth = preResolvedWarmth {
+            Self.discardWarmth(warmth)
         }
         Task { @MainActor in
             poll?.invalidate()
@@ -2627,13 +2625,15 @@ class PlayerViewModel: ObservableObject {
             self.preResolvedNextStream = prepared
             if let prepared {
                 let token = UUID()
-                self.preResolvedStreamWarmToken = token
+                self.endPreparedWarmth(.preparationDropped)
+                self.preResolvedWarmth = PreparedStreamWarmth(url: prepared.url, probeToken: token)
                 let profileID = ProfileSettings.activeProfileID ?? ""
                 _ = await PlaybackStreamCacheManager.shared.warmRangeProbeMemo(
                     url: prepared.url,
                     headers: prepared.httpHeaders,
                     profileID: profileID,
-                    token: token
+                    token: token,
+                    ttl: PreparedStreamWarmth.lifetime
                 )
                 _ = await AetherEngine.prewarm(
                     url: prepared.url,
@@ -2644,16 +2644,30 @@ class PlayerViewModel: ObservableObject {
         }
     }
 
-    private func cancelPreResolvedNextEpisode() {
-        if let url = preResolvedNextStream?.url {
-            AetherEngine.discardPrewarmedSource(url: url)
-        }
+    private func cancelPreResolvedNextEpisode(_ ending: PreparedStreamWarmth.Ending = .preparationDropped) {
+        endPreparedWarmth(ending)
         preResolvedNextEpisodeTask?.cancel()
         preResolvedNextEpisodeTask = nil
         preResolvedNextStream = nil
         preResolvedNextEpisodeId = nil
-        if let token = preResolvedStreamWarmToken {
-            preResolvedStreamWarmToken = nil
+    }
+
+    /// Ends the prepared next episode's head start: handed to a load of exactly its URL, otherwise
+    /// deleted (`PreparedStreamWarmth.outcome(for:)`).
+    private func endPreparedWarmth(_ ending: PreparedStreamWarmth.Ending) {
+        guard let warmth = preResolvedWarmth else { return }
+        preResolvedWarmth = nil
+        switch warmth.outcome(for: ending) {
+        case .handOff:
+            print("[NextEpisode] Switch loads the prepared URL: keeping its prewarmed bytes and range check")
+        case .discard:
+            Self.discardWarmth(warmth)
+        }
+    }
+
+    nonisolated private static func discardWarmth(_ warmth: PreparedStreamWarmth) {
+        AetherEngine.discardPrewarmedSource(url: warmth.url)
+        if let token = warmth.probeToken {
             PlaybackStreamCacheManager.discardRangeProbeMemo(token: token)
         }
     }
@@ -3120,6 +3134,9 @@ class PlayerViewModel: ObservableObject {
         if let episode, episode.id != currentEpisodeVideo?.id {
             availableSources = []
         }
+        // Before applyStreamState clears the preparation: a load of the prepared URL keeps its
+        // prewarmed bytes and range check, any other URL drops them.
+        endPreparedWarmth(.switchLoads(prepared.url))
         applyStreamState(
             url: prepared.url,
             meta: meta,
