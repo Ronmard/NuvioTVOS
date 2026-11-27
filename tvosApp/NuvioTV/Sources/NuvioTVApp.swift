@@ -3765,7 +3765,8 @@ struct ContentView: View {
         episode: NuvioVideo,
         seriesMeta: NuvioMeta,
         profileId: String?,
-        startupToken: UUID? = nil
+        startupToken: UUID? = nil,
+        wait: StreamCollectionWait = .manual
     ) async -> PreparedNextStream? {
         let streamId = seriesMeta.canonicalEpisodeStreamId(for: episode)
         return await resolveStream(
@@ -3775,7 +3776,8 @@ struct ContentView: View {
             profileId: profileId,
             seriesMetaId: seriesMeta.id,
             episodeTarget: StreamEpisodeTarget(season: episode.season, episode: episode.episode, allowsMismatch: !seriesMeta.isAnime),
-            startupToken: startupToken
+            startupToken: startupToken,
+            wait: wait
         )
     }
 
@@ -3792,7 +3794,8 @@ struct ContentView: View {
         seriesMetaId: String? = nil,
         episodeTarget: StreamEpisodeTarget? = nil,
         forceRefresh: Bool = false,
-        startupToken: UUID? = nil
+        startupToken: UUID? = nil,
+        wait: StreamCollectionWait = .manual
     ) async -> PreparedNextStream? {
         let resolvedEpisodeTarget: StreamEpisodeTarget? = episodeTarget ?? {
             guard NuvioMeta.isSeriesType(type) else { return nil }
@@ -3809,7 +3812,8 @@ struct ContentView: View {
             videoId: contentId,
             season: resolvedEpisodeTarget?.season,
             episode: resolvedEpisodeTarget?.episode,
-            forceRefresh: forceRefresh || !excludingURLs.isEmpty
+            forceRefresh: forceRefresh || !excludingURLs.isEmpty,
+            wait: wait
         )
         guard !streams.isEmpty else { return nil }
 
@@ -4283,12 +4287,13 @@ struct ContentView: View {
             autoPlayNextEnabled: party == nil && autoPlayNext,
             autoPlayNextCountdownSeconds: autoPlayNextCountdown,
             allowsManualEpisodeSelection: party == nil || partyIsHost,
-            resolveNextStream: (isStandalonePlaybackSession || !meta.isSeries) ? nil : { episode, startupToken in
+            resolveNextStream: (isStandalonePlaybackSession || !meta.isSeries) ? nil : { episode, startupToken, wait in
                 await Self.resolveNextEpisodeStream(
                     episode: episode,
                     seriesMeta: meta,
                     profileId: profileViewModel.activeProfile?.id,
-                    startupToken: startupToken
+                    startupToken: startupToken,
+                    wait: wait
                 )
             },
             reloadCurrentStream: (isStandalonePlaybackSession || party != nil) ? nil : { currentEpisode, excludedURLs in

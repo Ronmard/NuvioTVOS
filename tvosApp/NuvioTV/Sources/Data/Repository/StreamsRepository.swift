@@ -348,13 +348,15 @@ final class StreamsRepository: ObservableObject {
     }
 
     /// One-shot collect for player source switching / next-episode resolve.
-    /// Reuses an in-flight or completed request for the same key.
+    /// Reuses an in-flight or completed request for the same key. `wait` decides how long slow
+    /// add-ons get (`StreamCollectionWait`); the default is the manual 2.5 s / 12 s.
     func collectStreams(
         type: String,
         videoId: String,
         season: Int? = nil,
         episode: Int? = nil,
-        forceRefresh: Bool = false
+        forceRefresh: Bool = false,
+        wait: StreamCollectionWait = .manual
     ) async -> [NuvioStream] {
         let se = (season == nil && episode == nil)
             ? Self.seasonEpisode(fromVideoId: videoId)
@@ -364,31 +366,33 @@ final class StreamsRepository: ObservableObject {
         load(type: type, videoId: videoId, season: se.0, episode: se.1, forceRefresh: forceRefresh)
 
         var firstPlayableTime: Date?
-        let playableGracePeriod: TimeInterval = 2.5
-        let maxWaitTimeout: TimeInterval = 12.0
         let startTime = Date()
 
         // Wait until this key is no longer loading (or a newer key took over).
         while !Task.isCancelled {
             let snapshot = state
-            if snapshot.requestKey == key, snapshot.hasResolvedTargets {
-                if !snapshot.isAnyLoading {
-                    return snapshot.allStreams
-                }
-
-                let hasPlayable = snapshot.allStreams.contains { !$0.isNotPlayable && ($0.url != nil || $0.infoHash != nil) }
-                if hasPlayable {
-                    if firstPlayableTime == nil {
-                        firstPlayableTime = Date()
-                    } else if let first = firstPlayableTime, Date().timeIntervalSince(first) >= playableGracePeriod {
-                        print("[StreamsRepo] Early return for key=\(key) with \(snapshot.allStreams.count) streams (grace period elapsed, avoiding hung providers).")
-                        return snapshot.allStreams
-                    }
-                }
+            let ownsSnapshot = snapshot.requestKey == key
+            if ownsSnapshot, snapshot.hasResolvedTargets, firstPlayableTime == nil,
+               snapshot.allStreams.contains(where: { !$0.isNotPlayable && ($0.url != nil || $0.infoHash != nil) }) {
+                firstPlayableTime = Date()
             }
-            if Date().timeIntervalSince(startTime) >= maxWaitTimeout {
-                print("[StreamsRepo] Max wait timeout reached for key=\(key) (\(snapshot.allStreams.count) streams).")
-                return snapshot.requestKey == key ? snapshot.allStreams : []
+            let decision = wait.decide(
+                elapsed: Date().timeIntervalSince(startTime),
+                hasResolvedTargets: ownsSnapshot && snapshot.hasResolvedTargets,
+                isAnyLoading: snapshot.isAnyLoading,
+                sinceFirstPlayable: firstPlayableTime.map { Date().timeIntervalSince($0) }
+            )
+            switch decision {
+            case .keepWaiting:
+                break
+            case .allAnswered:
+                return snapshot.allStreams
+            case .gracePeriodElapsed:
+                print("[StreamsRepo] Early return for key=\(key) with \(snapshot.allStreams.count) streams (grace period elapsed, avoiding hung providers).")
+                return snapshot.allStreams
+            case .timedOut:
+                print("[StreamsRepo] Max wait of \(Int(wait.maxWait))s reached for key=\(key) (\(snapshot.allStreams.count) streams).")
+                return ownsSnapshot ? snapshot.allStreams : []
             }
             if activeRequestKey != key, snapshot.requestKey != key {
                 // A different search replaced ours mid-wait; return whatever

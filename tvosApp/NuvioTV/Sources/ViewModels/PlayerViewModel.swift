@@ -472,7 +472,7 @@ class PlayerViewModel: ObservableObject {
     private(set) var currentEpisodeVideo: NuvioVideo?
     /// Resolves a next episode into a ready-to-play stream, provided by the app
     /// layer (reuses the details screen's add-on fetch + smart selection).
-    private var resolveNextStream: ((NuvioVideo, UUID?) async -> PreparedNextStream?)?
+    private var resolveNextStream: ((NuvioVideo, UUID?, StreamCollectionWait) async -> PreparedNextStream?)?
     private var onWatchPartyEpisodeResolved: (@MainActor (NuvioVideo, PreparedNextStream) async -> Bool)?
     private var onWatchPartyIncomingMediaResolved: WatchPartyIncomingEpisodePlan.Completion?
     var onWatchPartySourceChanged: (@MainActor () async -> Void)?
@@ -2261,7 +2261,7 @@ class PlayerViewModel: ObservableObject {
         current: NuvioVideo?,
         autoPlayEnabled: Bool,
         autoPlayCountdownSeconds: Int,
-        resolver: @escaping (NuvioVideo, UUID?) async -> PreparedNextStream?,
+        resolver: @escaping (NuvioVideo, UUID?, StreamCollectionWait) async -> PreparedNextStream?,
         allowsManualEpisodeSelection: Bool = true,
         isCurrentPlayerSurface: @escaping @MainActor () -> Bool = { true },
         onWatchPartyEpisodeResolved: (@MainActor (NuvioVideo, PreparedNextStream) async -> Bool)? = nil,
@@ -2362,7 +2362,7 @@ class PlayerViewModel: ObservableObject {
         return WatchPartyIncomingEpisodePlan(
             episode: episode,
             title: activeMeta.name,
-            resolve: resolver,
+            resolve: { episode, token in await resolver(episode, token, .manual) },
             complete: complete
         )
     }
@@ -2615,10 +2615,14 @@ class PlayerViewModel: ObservableObject {
         let episodeId = next.id
         preResolvedNextEpisodeId = episodeId
         preResolvedNextStream = nil
+        // Playback continues while this runs, so a slow add-on may answer up to the end of the
+        // episode (hard cap 120 s) instead of the manual 12 s.
+        let wait = StreamCollectionWait.nextEpisode(
+            secondsUntilEpisodeEnd: time.duration > 0 ? time.remaining : nil)
 
         preResolvedNextEpisodeTask = Task { @MainActor [weak self] in
             guard let self else { return nil }
-            let prepared = await resolver(next, nil)
+            let prepared = await resolver(next, nil, wait)
             guard !Task.isCancelled,
                   self.preResolvedNextEpisodeId == episodeId,
                   self.nextEpisode?.id == episodeId else {
@@ -2641,6 +2645,35 @@ class PlayerViewModel: ObservableObject {
                 )
             }
             return prepared
+        }
+    }
+
+    /// The in-flight background resolve's result, or nil when it does not finish within `timeout`
+    /// (the task itself is left to the caller to cancel).
+    ///
+    /// A race rather than a task group: a group waits for every child, and the child awaiting
+    /// `task.value` cannot be cancelled, so a group would wait out the whole slow resolve.
+    static func awaitPreResolution(
+        _ task: Task<PreparedNextStream?, Never>,
+        timeout: TimeInterval
+    ) async -> PreparedNextStream? {
+        final class Once {
+            var resumed = false
+        }
+        let once = Once()
+        return await withCheckedContinuation { (continuation: CheckedContinuation<PreparedNextStream?, Never>) in
+            Task { @MainActor in
+                let value = await task.value
+                guard !once.resumed else { return }
+                once.resumed = true
+                continuation.resume(returning: value)
+            }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(max(0, timeout) * 1_000_000_000))
+                guard !once.resumed else { return }
+                once.resumed = true
+                continuation.resume(returning: nil)
+            }
         }
     }
 
@@ -3040,13 +3073,19 @@ class PlayerViewModel: ObservableObject {
             if let preResolved {
                 prepared = preResolved
             } else if let inFlightResolution {
-                if let resolved = await inFlightResolution.value {
+                // Playback is paused from here on, so the background resolve's long wait no longer
+                // applies: give it the manual budget, then resolve the way a manual pick does. The
+                // add-on search itself is shared, so nothing it already found is lost.
+                if let resolved = await Self.awaitPreResolution(
+                    inFlightResolution, timeout: StreamCollectionWait.manual.maxWait
+                ) {
                     prepared = resolved
                 } else {
-                    prepared = await resolver(next, startupToken)
+                    inFlightResolution.cancel()
+                    prepared = await resolver(next, startupToken, .manual)
                 }
             } else {
-                prepared = await resolver(next, startupToken)
+                prepared = await resolver(next, startupToken, .manual)
             }
             guard !Task.isCancelled,
                   self.advanceGeneration == gen,
@@ -8384,7 +8423,7 @@ class PlayerViewModel: ObservableObject {
                 PlaybackStartupTiming.cancel(token: startupToken)
                 return
             }
-            let prepared = await resolveNextStream(episode, startupToken)
+            let prepared = await resolveNextStream(episode, startupToken, .manual)
             guard !Task.isCancelled,
                   self.startupBenchmarkToken == startupToken,
                   PlaybackStartupTiming.isActive(token: startupToken) else {

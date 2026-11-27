@@ -392,7 +392,7 @@ final class ActionPlaybackSessionTests: XCTestCase {
         model.configureNextEpisode(
             episodes: [episode, next], current: episode,
             autoPlayEnabled: true, autoPlayCountdownSeconds: 1
-        ) { _, _ in
+        ) { _, _, _ in
             XCTFail("An action must not resolve the next episode")
             return nil
         }
@@ -2884,7 +2884,7 @@ extension PlayerControlsSettingsTests {
             current: currentEpisode,
             autoPlayEnabled: false,
             autoPlayCountdownSeconds: 10,
-            resolver: { _, _ in await resolver.resolve() }
+            resolver: { _, _, _ in await resolver.resolve() }
         )
         model.time = PlayerTime(current: 2_640, duration: 6_000)
         model.status = .playing
@@ -4125,7 +4125,7 @@ final class NextEpisodeAetherTransitionRegressionTests: XCTestCase {
             current: episode1,
             autoPlayEnabled: false,
             autoPlayCountdownSeconds: 10,
-            resolver: { _, _ in
+            resolver: { _, _, _ in
                 PreparedNextStream(url: secondURL, subtitleLine: "S1 · E2", subtitles: [])
             }
         )

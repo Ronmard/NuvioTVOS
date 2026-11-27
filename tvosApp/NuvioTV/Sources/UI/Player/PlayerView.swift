@@ -53,7 +53,7 @@ struct PlayerView: View {
     var allowsManualEpisodeSelection: Bool = true
     /// Resolves a next episode into a ready-to-play stream (add-on fetch + smart
     /// selection), supplied by the app layer. Nil disables auto-advance.
-    var resolveNextStream: ((NuvioVideo, UUID?) async -> PreparedNextStream?)? = nil
+    var resolveNextStream: ((NuvioVideo, UUID?, StreamCollectionWait) async -> PreparedNextStream?)? = nil
     /// Re-resolves a fresh stream for the *current* title/episode, used to
     /// recover from an expired link, load timeout, or playback error.
     /// The first argument is the episode currently playing; `excludedURLs` are
@@ -114,7 +114,7 @@ struct PlayerView: View {
         autoPlayNextEnabled: Bool = true,
         autoPlayNextCountdownSeconds: Int = 10,
         allowsManualEpisodeSelection: Bool = true,
-        resolveNextStream: ((NuvioVideo, UUID?) async -> PreparedNextStream?)? = nil,
+        resolveNextStream: ((NuvioVideo, UUID?, StreamCollectionWait) async -> PreparedNextStream?)? = nil,
         reloadCurrentStream: ((NuvioVideo?, [String]) async -> PreparedNextStream?)? = nil,
         fetchPlaybackSources: ((String, String, StreamEpisodeTarget?) -> AsyncStream<[NuvioStream]>)? = nil,
         resolvePlaybackStream: ((NuvioStream, String, String, UUID?) async -> PreparedNextStream?)? = nil,

@@ -781,7 +781,7 @@ final class SceneNavigationTests: XCTestCase {
             current: currentEpisode,
             autoPlayEnabled: true,
             autoPlayCountdownSeconds: 10,
-            resolver: { _, _ in nil }
+            resolver: { _, _, _ in nil }
         )
 
         XCTAssertEqual(viewModel.nextEpisode?.id, unreleasedEpisode.id)

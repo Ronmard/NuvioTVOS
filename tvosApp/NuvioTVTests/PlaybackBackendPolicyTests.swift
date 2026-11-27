@@ -4222,7 +4222,7 @@ final class PlaybackCompletionTrackerTests: XCTestCase {
             current: nil,
             autoPlayEnabled: false,
             autoPlayCountdownSeconds: 10,
-            resolver: { _, _ in nil }
+            resolver: { _, _, _ in nil }
         )
         model.status = .playing
         model.time = PlayerTime(current: 1_100, duration: 1_200)
