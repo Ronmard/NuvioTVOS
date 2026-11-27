@@ -65,10 +65,13 @@ enum AudioPathDiagnostics {
         }
 
         /// The sources `objectAudioRendering` applies to. Everything else keeps `audioBridgeMode`.
+        /// The profile string counts too: `isAtmos` / `trueHDAtmos` can still be unset when the route
+        /// is built, while FFmpeg already names the profile ("Dolby TrueHD + Dolby Atmos", "DTS:X").
         var spatialSource: SpatialSource? {
             let codec = codec.lowercased()
-            if codec == "truehd", isAtmos { return .trueHDAtmos }
-            if (codec == "dts" || codec == "dca"), isDTSX { return .dtsX }
+            let profile = profile?.lowercased() ?? ""
+            if codec == "truehd", isAtmos || profile.contains("atmos") { return .trueHDAtmos }
+            if (codec == "dts" || codec == "dca"), isDTSX || profile.contains("dts:x") { return .dtsX }
             return nil
         }
     }

@@ -65,6 +65,21 @@ final class AudioPathDiagnosticsTests: XCTestCase {
         XCTAssertNil(D.TrackFacts(id: 5, codec: "dts", channels: 8).spatialSource)
     }
 
+    /// Seen on device: the route was built while the track flags were still unset, but the profile
+    /// already named the Atmos presentation.
+    func testProfileStringMarksSpatialSourceBeforeTheFlagsSettle() {
+        XCTAssertEqual(D.TrackFacts(id: 3, codec: "truehd", profile: "Dolby TrueHD + Dolby Atmos", channels: 8).spatialSource,
+                       .trueHDAtmos)
+        XCTAssertEqual(D.TrackFacts(id: 6, codec: "dts", profile: "DTS:X", channels: 8).spatialSource, .dtsX)
+        XCTAssertNil(D.TrackFacts(id: 7, codec: "eac3", profile: "Dolby Digital Plus + Dolby Atmos", channels: 6).spatialSource)
+        let report = D.report(input(
+            D.TrackFacts(id: 3, codec: "truehd", profile: "Dolby TrueHD + Dolby Atmos", channels: 8, sampleRate: 48_000),
+            delivery: .bridged, pipeline: "TRUEHD → EAC3 bridge",
+            shaping: AudioShaping(loudnessTargetLUFS: -24)))
+        XCTAssertTrue(report.message.contains("spatialSource=truehd-atmos"))
+        XCTAssertTrue(report.warning?.contains("Audio Loudness Normalizer") == true)
+    }
+
     // MARK: report / warnings
 
     func testRenderedTrackLogsWithoutWarning() {
