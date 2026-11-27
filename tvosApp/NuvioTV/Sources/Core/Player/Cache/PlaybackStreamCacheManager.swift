@@ -436,6 +436,7 @@ actor PlaybackStreamCacheManager {
     /// Independent Details-time probe; never joins or replaces `activeProbe`.
     @discardableResult
     func warmRangeProbeMemo(url: URL, headers: [String: String], profileID: String, token: UUID,
+                            ttl: TimeInterval = PlaybackStreamRangeProbeMemo.defaultTTL,
                             sessionConfiguration: URLSessionConfiguration? = nil,
                             preparationBudget: TimeInterval = PlaybackStreamCacheManager.defaultProbePreparationBudget) async -> Bool {
         guard !Task.isCancelled else { return false }
@@ -444,7 +445,7 @@ actor PlaybackStreamCacheManager {
                                             preparationBudget: preparationBudget)
         guard !Task.isCancelled else { Self.discardRangeProbeMemo(token: token); return false }
         guard PlaybackStreamRangeProbeMemo.shared.store(probe, url: url, headers: headers,
-                                                         profileID: profileID, token: token) else { return false }
+                                                         profileID: profileID, token: token, ttl: ttl) else { return false }
         diskCacheLog.info("Cache probe warm outcome=ready length=\(probe.contentLength)")
         return true
     }
