@@ -5418,11 +5418,31 @@ rebuffering: rebuffering,
     /// clock outrunning the last decoded media. Sample progress on the host's existing time tick.
     /// Limit the hold to the decoupled A/V path: a video-only or background-audio renderer can
     /// depend on its own queue draining to become ready, which a stopped clock would prevent.
+    /// The time-tick monitor paused the synchronizer for a starvation hold that has not been resumed.
+    private var starvationHoldPausedClock = false
+
     private func updateSoftwareClockStarvation(clock: Double) {
         guard !isLive, audioDecoder != nil, !backgroundAudioOnly,
               clockArmed, isPlaying, !didReachEnd,
               clock.isFinite, let aOut = audioOutput else { return }
         let diag = demuxDiag.snapshot
+        // Backstop: this monitor stopped the clock, and something other than its own resume cleared
+        // the hold without restarting it (a flush, a release elsewhere). Nothing else would start it.
+        if SWSoftwareClockStarvationPolicy.shouldRestartOrphanedHold(
+            holdPausedClock: starvationHoldPausedClock,
+            rebuffering: diag.rebuffering,
+            seekInFlight: seekInFlight,
+            clockRate: aOut.rate
+        ) {
+            starvationHoldPausedClock = false
+            aOut.setRate(lastRate)
+            EngineLog.emit(
+                "[SWHost] rebuffer hold was cleared without a resume; restarting the clock",
+                category: .swPlayback
+            )
+            return
+        }
+        if !diag.rebuffering { starvationHoldPausedClock = false }
         let audioLead = diag.lastAudioPts.isFinite ? diag.lastAudioPts - clock : .nan
         let action = SWSoftwareClockStarvationPolicy.action(
             clockArmed: clockArmed,
@@ -5439,14 +5459,16 @@ rebuffering: rebuffering,
         )
         switch action {
         case .pauseForRebuffer:
-            guard demuxDiag.setRebuffering(true, generation: seekGeneration) else { return }
+            guard demuxDiag.setRebuffering(true, generation: seekGeneration, byHost: true) else { return }
             aOut.pause()
+            starvationHoldPausedClock = true
             EngineLog.emit(
                 "[SWHost] decoded media stalled; pausing clock for rebuffer",
                 category: .swPlayback
             )
         case .resume:
             guard demuxDiag.setRebuffering(false, generation: seekGeneration) else { return }
+            starvationHoldPausedClock = false
             aOut.setRate(lastRate)
             EngineLog.emit(
                 "[SWHost] decoded media resumed; releasing rebuffer hold",
@@ -5631,6 +5653,12 @@ final class SWPlaybackDiagState: @unchecked Sendable {
     private var _videoFrameGeneration: UInt64 = 0
     private var _rebufferVideoFrameGeneration: UInt64 = 0
     private var _sourceExhausted = false
+    /// The hold was taken by the host's time-tick starvation monitor, which alone can resume it
+    /// (or a pump resume, a flush, or an explicit release). The demux loop republishes its own local
+    /// `rebuffering` on every iteration; that local is false while the host holds the clock, and
+    /// writing it here silently dropped the hold with the synchronizer still stopped, so the clock
+    /// never restarted until a user pause/play (a seek whose new data was over 0.75 s late).
+    private var _hostHold = false
 
     /// `lastAudioPts` names the newest audio the pump has enqueued, and the pump is the only writer.
     /// AE#479: a seek flushes that audio on the main actor while the pump is still on the pre-seek
@@ -5645,7 +5673,8 @@ final class SWPlaybackDiagState: @unchecked Sendable {
             _lastAudioPts = lastAudioPts
         }
         _parked = parked
-        _rebuffering = rebuffering
+        // A pump's `true` always lands; its `false` does not end a hold the host owns.
+        if rebuffering || !_hostHold { _rebuffering = rebuffering }
         lock.unlock()
     }
 
@@ -5671,12 +5700,14 @@ final class SWPlaybackDiagState: @unchecked Sendable {
     /// The timer and demux loop share the hold. Returns true only for a state transition, so only
     /// its owner changes the synchronizer rate and duplicate pause/resume calls are avoided.
     @discardableResult
-    func setRebuffering(_ value: Bool, generation: UInt64? = nil) -> Bool {
+    func setRebuffering(_ value: Bool, generation: UInt64? = nil, byHost: Bool = false) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         if let generation, generation < _audioFlushGeneration { return false }
         guard _rebuffering != value else { return false }
         _rebuffering = value
+        // Any resume ends the hold, whoever took it; only the host's own pause makes it host-owned.
+        _hostHold = value && byHost
         if value { _rebufferVideoFrameGeneration = _videoFrameGeneration }
         return true
     }
@@ -5691,6 +5722,7 @@ final class SWPlaybackDiagState: @unchecked Sendable {
             _emptiedAudioPts = -.infinity
             _lastMediaProgressAt = ProcessInfo.processInfo.systemUptime
             _rebuffering = false
+            _hostHold = false
             _rebufferVideoFrameGeneration = _videoFrameGeneration
             _sourceExhausted = false
         }
@@ -5731,6 +5763,13 @@ final class SWPlaybackDiagState: @unchecked Sendable {
 /// lead releases the clock.
 enum SWSoftwareClockStarvationPolicy {
     static let noProgressTimeoutSeconds = 0.75
+
+    /// A hold this monitor took is gone, but the clock it stopped is still stopped.
+    static func shouldRestartOrphanedHold(
+        holdPausedClock: Bool, rebuffering: Bool, seekInFlight: Bool, clockRate: Float
+    ) -> Bool {
+        holdPausedClock && !rebuffering && !seekInFlight && clockRate == 0
+    }
 
     static func action(
         clockArmed: Bool,
