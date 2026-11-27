@@ -419,6 +419,7 @@ enum SettingsKey {
     static let streamListHeight = "nuvio.tv.settings.playback.streamListHeight"
     static let autoPlayNext = "nuvio.tv.settings.playback.autoPlayNext"
     static let autoPlayNextCountdown = "nuvio.tv.settings.playback.autoPlayNextCountdown"
+    static let prepareNextEpisodePercent = "nuvio.tv.settings.playback.prepareNextEpisodePercent"
     static let autoSkipIntro = "nuvio.tv.settings.playback.autoSkipIntro"
     static let autoSkipRecap = "nuvio.tv.settings.playback.autoSkipRecap"
     static let autoSkipOutro = "nuvio.tv.settings.playback.autoSkipOutro"
@@ -578,7 +579,7 @@ enum SettingsKey {
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
         streamListHideAddonName, streamListHideDescription, streamListSymbolIcons,
         streamListDetailSize, streamListBadgeSize, streamListLogoSize, streamListSpacing, streamListHeight,
-        autoPlayNext, autoPlayNextCountdown, autoSkipIntro, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
+        autoPlayNext, autoPlayNextCountdown, prepareNextEpisodePercent, autoSkipIntro, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
         focusedPosterBackdropEnabled, focusedPosterBackdropDelay, audioLanguage,
         subtitleLanguages, subtitleLanguage, subtitleLanguageSecondary, subtitleLanguageTertiary,
         forcedSubtitles, preferExternalSubtitles, preferredSubtitleFormat, subtitleSize, frameRateMatching, networkCache, hybridDiskCacheEnabled, hybridDiskCacheLimitGB, playbackTrackSelections, showAudioLanguages,
@@ -12903,6 +12904,7 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.streamSortOption) private var streamSortOption = StreamSortOption.quality.rawValue
     @AppStorage(SettingsKey.recommendedStreamSort) private var recommendedStreamSort = false
     @AppStorage(SettingsKey.autoPlayNext) private var autoPlayNext = true
+    @AppStorage(SettingsKey.prepareNextEpisodePercent) private var prepareNextEpisodePercent = NextEpisodePrepareGate.defaultPercent
     @AppStorage(SettingsKey.autoSkipIntro) private var autoSkipIntro = false
     @AppStorage(SettingsKey.autoSkipRecap) private var autoSkipRecap = false
     @AppStorage(SettingsKey.autoSkipOutro) private var autoSkipOutro = false
@@ -13292,6 +13294,21 @@ private struct PlaybackSettingsView: View {
                     ),
                     isOn: $autoPlayNext,
                     accentColor: accentColor
+                )
+
+                SettingsOptionRow(
+                    title: L10n.string("tvos_settings_prepare_next_episode_at", fallback: "Prepare Next Episode At"),
+                    subtitle: L10n.string(
+                        "tvos_settings_prepare_next_episode_at_subtitle",
+                        fallback: "Find and resolve the next episode's stream once this much of the current one has played, so it starts right away. After a seek past the point it waits 10 s of playback. Off prepares it near the end."
+                    ),
+                    selection: Binding(
+                        get: { NextEpisodePrepareGate.label(forPercent: NextEpisodePrepareGate.sanitized(prepareNextEpisodePercent)) },
+                        set: { prepareNextEpisodePercent = NextEpisodePrepareGate.percent(fromLabel: $0) }
+                    ),
+                    options: NextEpisodePrepareGate.percentOptions.map(NextEpisodePrepareGate.label(forPercent:)),
+                    accentColor: accentColor,
+                    optionLabel: { $0 == "Off" ? L10n.optionLabel($0) : $0 }
                 )
 
                 SettingsToggleRow(

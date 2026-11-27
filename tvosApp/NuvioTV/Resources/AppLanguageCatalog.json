@@ -31354,6 +31354,8 @@
     "tvos_settings_attach_a_tmdb_list_collection_company_or_b80d234f": "Attach a TMDB list, collection, company, or discover query.",
     "tvos_settings_auto_native_dv_for_profiles_5_8_via_remu_18c59722": "Auto: native DV for profiles 5/8 via remux→AVPlayer; Profile 7 uses MPV HDR10/PQ base layer (no on-device DV7 conversion on Apple TV)",
     "tvos_settings_auto_play_next_after_end_subtitle": "Play the next episode after the current episode fully ends. You can cancel from the Next Episode prompt.",
+    "tvos_settings_prepare_next_episode_at": "Prepare Next Episode At",
+    "tvos_settings_prepare_next_episode_at_subtitle": "Find and resolve the next episode's stream once this much of the current one has played, so it starts right away. After a seek past the point it waits 10 s of playback. Off prepares it near the end.",
     "tvos_settings_auto_play_next_episode": "Auto-Play Next Episode",
     "tvos_settings_auto_play_next_subtitle": "Play the next episode automatically after the selected countdown. Off keeps the Next Episode card with a manual Play.",
     "tvos_settings_auto_select_stream": "Auto Select Stream",
