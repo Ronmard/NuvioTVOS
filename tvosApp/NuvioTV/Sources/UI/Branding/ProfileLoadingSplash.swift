@@ -32,11 +32,27 @@ struct ProfileLoadingSplash: View {
         )
     }
 
+    /// A catalog background Who's Watching already loaded (from disk or the network).
+    private var storedBackground: UIImage? {
+        let store = ProfileBackgroundCatalogStore.shared
+        guard let item = store.storedImageItem(
+            backgroundUrl: profile?.profileBackgroundUrl,
+            backgroundId: profile?.profileBackgroundId
+        ) else { return nil }
+        return store.cachedImage(for: item)
+    }
+
     var body: some View {
         ZStack {
             Color.black
 
-            if let url = backgroundURL {
+            if let stored = storedBackground {
+                Image(uiImage: stored)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+            } else if let url = backgroundURL {
                 backgroundImage(url)
             } else {
                 gradientBackground

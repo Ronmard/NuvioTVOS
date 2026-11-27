@@ -643,18 +643,9 @@ final class ProfileBackgroundTests: XCTestCase {
     }
 
     @MainActor
-    func testProfileBackgroundCatalogStorePresetsAndResolution() {
-        let defaultIds = ProfileBackgroundCatalogStore.defaultPresets.map(\.id)
-        XCTAssertTrue(defaultIds.contains("open_road"))
-        XCTAssertTrue(defaultIds.contains("sunlit_coast"))
-        XCTAssertTrue(defaultIds.contains("teal_horizon"))
-        XCTAssertTrue(defaultIds.contains("neon_pulse"))
-        XCTAssertTrue(defaultIds.contains("midnight_nebula"))
-
+    func testProfileBackgroundCatalogStoreResolution() {
+        // The catalog itself (and its signed image addresses) is covered by ProfileBackgroundSignedURLTests.
         let store = ProfileBackgroundCatalogStore.shared
-        let item = store.item(for: "open_road")
-        XCTAssertNotNil(item)
-        XCTAssertEqual(item?.displayName, "Open Road")
 
         // Custom URL resolution
         let customResolved = store.effectiveBackgroundURL(
@@ -663,13 +654,11 @@ final class ProfileBackgroundTests: XCTestCase {
         )
         XCTAssertEqual(customResolved?.absoluteString, "https://example.com/test.gif")
 
-        // Preset ID resolution
-        let presetResolved = store.effectiveBackgroundURL(
-            backgroundUrl: nil,
-            backgroundId: "open_road"
+        // An id that is a web address is used as it is.
+        XCTAssertEqual(
+            store.effectiveBackgroundURL(backgroundUrl: nil, backgroundId: "https://example.com/bg.png")?.absoluteString,
+            "https://example.com/bg.png"
         )
-        XCTAssertNotNil(presetResolved)
-        XCTAssertTrue(presetResolved?.absoluteString.contains("open_road") == true)
 
         // Empty returns nil
         XCTAssertNil(store.effectiveBackgroundURL(backgroundUrl: nil, backgroundId: nil))

@@ -174,6 +174,18 @@ public struct UserProfileView: View {
         .onReceive(ProfileBackgroundCatalogStore.shared.$items) { _ in
             updateFocusedColor(for: focusedItem ?? initialFocusTarget())
         }
+        // Every profile's background is read from disk (or fetched once) up front, so the first
+        // move of focus does not wait for it.
+        .task(id: profileBackgroundSigningKey) {
+            await ProfileBackgroundCatalogStore.shared.prepareImages(
+                forBackgroundIds: viewModel.profiles.compactMap(\.profileBackgroundId)
+            )
+        }
+    }
+
+    private var profileBackgroundSigningKey: String {
+        let ids = viewModel.profiles.compactMap(\.profileBackgroundId).sorted().joined(separator: ",")
+        return "\(ids)|\(ProfileBackgroundCatalogStore.shared.items.count)"
     }
 
     private func initialFocusTarget() -> String? {
@@ -252,12 +264,48 @@ struct ProfileBackground: View {
     var targetColor: Color = Color(hex: "#1E88E5")
     var backgroundUrl: String? = nil
     var backgroundId: String? = nil
+    /// Observed so a catalog background appears once its signed address arrives.
+    @ObservedObject private var catalog = ProfileBackgroundCatalogStore.shared
+    /// The image on screen, kept under the next one until that one has loaded and faded in.
+    @State private var settledImage: Image?
+    /// A catalog background, shown from the image store. It stays until the next one is ready,
+    /// so one image fades straight into the next.
+    @State private var storedImage: ShownImage?
+    /// The previous stored image, at full strength under the next one while that one fades in:
+    /// two images fading at once would let the plain gradient show through halfway.
+    @State private var storedUnderlay: ShownImage?
+
+    private struct ShownImage: Equatable {
+        let name: String
+        let image: UIImage
+    }
+
+    init(targetColor: Color = Color(hex: "#1E88E5"), backgroundUrl: String? = nil, backgroundId: String? = nil) {
+        self.targetColor = targetColor
+        self.backgroundUrl = backgroundUrl
+        self.backgroundId = backgroundId
+        // Already in memory: shown in the first frame, without a fade.
+        let store = ProfileBackgroundCatalogStore.shared
+        if let item = store.storedImageItem(backgroundUrl: backgroundUrl, backgroundId: backgroundId),
+           let name = ProfileBackgroundImageFiles.fileName(for: item),
+           let image = store.cachedImage(for: item) {
+            _storedImage = State(initialValue: ShownImage(name: name, image: image))
+        }
+    }
+
+    private var storedItem: ProfileBackgroundCatalogItem? {
+        catalog.storedImageItem(backgroundUrl: backgroundUrl, backgroundId: backgroundId)
+    }
+
+    private var storedItemKey: String {
+        storedItem.flatMap(ProfileBackgroundImageFiles.fileName(for:)) ?? ""
+    }
 
     private static let background = Color(hex: "#0D0D0F")
     private static let backgroundElevated = Color(hex: "#1A1A1E")
 
     private var effectiveURL: URL? {
-        ProfileBackgroundCatalogStore.shared.effectiveBackgroundURL(
+        catalog.effectiveBackgroundURL(
             backgroundUrl: backgroundUrl,
             backgroundId: backgroundId
         )
@@ -346,8 +394,38 @@ struct ProfileBackground: View {
                 endPoint: .trailing
             )
 
-            // Contributor animated GIF or custom backdrop overlay
-            if let url = effectiveURL {
+            // Catalog background from the image store
+            if let storedImage {
+                if let storedUnderlay {
+                    Image(uiImage: storedUnderlay.image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                        .transition(.identity)
+                }
+
+                Image(uiImage: storedImage.image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                    .id(storedImage.name)
+                    .transition(.opacity)
+
+                backdropScrim
+            } else if storedItem == nil, let url = effectiveURL {
+                // Contributor animated GIF or custom backdrop overlay
+                // The previous background stays under the next one while it loads, so one image
+                // fades straight into the next instead of through the plain gradient.
+                if !isGIF, let settledImage {
+                    settledImage
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                }
+
                 Group {
                     if isGIF {
                         AnimatedRemoteGIFView(
@@ -356,12 +434,21 @@ struct ProfileBackground: View {
                             maxPixelSize: 1920
                         )
                     } else {
-                        AsyncImage(url: url) { phase in
+                        // The downloaded image fades in rather than popping over the gradient.
+                        AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.45))) { phase in
                             switch phase {
                             case .success(let image):
                                 image
                                     .resizable()
                                     .aspectRatio(contentMode: .fill)
+                                    .transition(.opacity)
+                                    .task {
+                                        // Becomes the underlay only once its own fade-in is over;
+                                        // cancelled if focus moves on first.
+                                        try? await Task.sleep(nanoseconds: 500_000_000)
+                                        guard !Task.isCancelled else { return }
+                                        settledImage = image
+                                    }
                             default:
                                 Color.clear
                             }
@@ -370,26 +457,68 @@ struct ProfileBackground: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
+                // A new address is a new image: the old one fades out while the new one fades in,
+                // instead of the image being swapped in place and cleared at once.
+                .id(url)
                 .transition(.opacity)
 
-                // Contrast-protecting scrim and vignette over custom backdrop
-                Color.black.opacity(0.48)
-
-                LinearGradient(
-                    stops: [
-                        .init(color: Color.black.opacity(0.65), location: 0.0),
-                        .init(color: .clear, location: 0.28),
-                        .init(color: .clear, location: 0.72),
-                        .init(color: Color.black.opacity(0.78), location: 1.0)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+                backdropScrim
             }
         }
         .ignoresSafeArea()
         .animation(.easeInOut(duration: 0.45), value: effectiveURL)
+        .animation(.easeInOut(duration: 0.45), value: storedImage)
         .animation(.easeInOut(duration: 0.52), value: targetColor)
+        // Re-asked when the catalog arrives after the view, or the id changes; a signed address
+        // that is still valid is not requested again.
+        .onChange(of: effectiveURL) { _, url in
+            // No background (or a GIF) next: nothing to keep under it.
+            if url == nil || isGIF { settledImage = nil }
+        }
+        .task(id: "\(backgroundId ?? "")|\(catalog.items.count)") {
+            // Only a background shown by address (a catalog GIF) needs a signed address here.
+            guard storedItem == nil else { return }
+            await catalog.ensureSignedURL(for: backgroundId)
+        }
+        .task(id: storedItemKey) {
+            guard let item = storedItem, let name = ProfileBackgroundImageFiles.fileName(for: item) else {
+                // No background next: the image fades out over the plain gradient.
+                storedUnderlay = nil
+                storedImage = nil
+                return
+            }
+            guard storedImage?.name != name else { return }
+            let image: UIImage?
+            if let cached = catalog.cachedImage(for: item) {
+                image = cached
+            } else {
+                image = await catalog.image(for: item)
+            }
+            guard !Task.isCancelled else { return }
+            storedUnderlay = image == nil ? nil : storedImage
+            storedImage = image.map { ShownImage(name: name, image: $0) }
+            // Once the fade is over, the new image is the one to keep underneath.
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled else { return }
+            storedUnderlay = nil
+        }
+    }
+
+    /// Contrast-protecting scrim and vignette over a background image.
+    @ViewBuilder
+    private var backdropScrim: some View {
+        Color.black.opacity(0.48)
+
+        LinearGradient(
+            stops: [
+                .init(color: Color.black.opacity(0.65), location: 0.0),
+                .init(color: .clear, location: 0.28),
+                .init(color: .clear, location: 0.72),
+                .init(color: Color.black.opacity(0.78), location: 1.0)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
     }
 }
 
@@ -1353,10 +1482,173 @@ struct ProfileBackgroundCatalogItem: Identifiable, Codable, Equatable {
         case assetVersion = "asset_version"
     }
 
-    var imageURL: URL? {
+    /// The object's path in the bucket, nil when the catalog gives none.
+    var objectPath: String? {
         let path = storagePath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        guard !path.isEmpty else { return nil }
-        return URL(string: "\(AuthConfig.normalizedAPIBaseURL)/storage/v1/object/public/membership-profile-backgrounds/\(path)")
+        return path.isEmpty ? nil : path
+    }
+}
+
+/// Backgrounds live in a private storage bucket: its public address answers "Bucket not found",
+/// so each image is shown through a short-lived signed address that the signed-in session asks
+/// for. Signed addresses are kept in memory only, until shortly before they expire.
+enum ProfileBackgroundSigning {
+    static let bucket = "membership-profile-backgrounds"
+    /// How long the server makes each signed address valid.
+    static let lifetime: TimeInterval = 60 * 60
+    /// A signed address is no longer handed out this close to its expiry.
+    static let expiryMargin: TimeInterval = 60
+
+    /// `POST <api>/storage/v1/object/sign/<bucket>/<path>`, body `{"expiresIn": lifetime}`.
+    static func signRequestURL(apiBase: String, path: String) -> URL? {
+        let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard !trimmed.isEmpty,
+              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return nil }
+        return URL(string: "\(apiBase)/storage/v1/object/sign/\(bucket)/\(encoded)")
+    }
+
+    static var requestBody: Data { Data("{\"expiresIn\":\(Int(lifetime))}".utf8) }
+
+    /// The image address from a sign response. The server answers `{"signedURL": "/object/sign/…?token=…"}`,
+    /// relative to `<api>/storage/v1`.
+    static func signedImageURL(apiBase: String, responseData: Data) -> URL? {
+        guard let json = try? JSONSerialization.jsonObject(with: responseData) as? [String: Any],
+              let signed = (json["signedURL"] ?? json["signedUrl"]) as? String,
+              !signed.isEmpty else { return nil }
+        if signed.hasPrefix("http://") || signed.hasPrefix("https://") { return URL(string: signed) }
+        let relative = signed.hasPrefix("/") ? signed : "/" + signed
+        return URL(string: "\(apiBase)/storage/v1\(relative)")
+    }
+
+    enum Outcome: Equatable {
+        case signed(URL)
+        /// The server will not sign for this session (no access, or the session itself was refused).
+        case refused(status: Int)
+        /// Worth asking again later: offline, a timeout, a server error, rate limiting.
+        case unavailable
+    }
+
+    static func outcome(status: Int, apiBase: String, responseData: Data) -> Outcome {
+        switch status {
+        case 200..<300:
+            return signedImageURL(apiBase: apiBase, responseData: responseData).map(Outcome.signed) ?? .unavailable
+        case 400, 401, 403, 404:
+            return .refused(status: status)
+        default:
+            return .unavailable
+        }
+    }
+
+    /// Which background ids still need a signed address, and the addresses already signed.
+    struct State: Equatable {
+        struct Address: Equatable {
+            let url: URL
+            let expiresAt: Date
+        }
+
+        private(set) var addresses: [String: Address] = [:]
+        private(set) var inFlight: Set<String> = []
+        /// Set by the first refusal: nothing more is asked for in this session.
+        private(set) var refusedStatus: Int?
+
+        func url(for id: String, now: Date) -> URL? {
+            guard let address = addresses[id], now < address.expiresAt.addingTimeInterval(-ProfileBackgroundSigning.expiryMargin) else {
+                return nil
+            }
+            return address.url
+        }
+
+        func shouldRequest(_ id: String, now: Date) -> Bool {
+            refusedStatus == nil && !inFlight.contains(id) && url(for: id, now: now) == nil
+        }
+
+        mutating func begin(_ id: String) { inFlight.insert(id) }
+
+        /// `requestedAt` is when the request was sent, so the kept lifetime never outlasts the server's.
+        mutating func finish(_ id: String, outcome: Outcome, requestedAt: Date) {
+            inFlight.remove(id)
+            switch outcome {
+            case .signed(let url):
+                addresses[id] = Address(url: url, expiresAt: requestedAt.addingTimeInterval(ProfileBackgroundSigning.lifetime))
+            case .refused(let status):
+                refusedStatus = status
+                addresses.removeAll()
+            case .unavailable:
+                break
+            }
+        }
+    }
+}
+
+/// Downloaded catalog background images, kept in `Library/Caches` so Who's Watching can show them
+/// at startup before any request. Only image bytes are stored, never a signed address; each file is
+/// named by the background's id and `asset_version`, so a new version replaces the old file.
+struct ProfileBackgroundImageFiles: Sendable {
+    let directory: URL
+    private var fileManager: FileManager { .default }
+
+    init(directory: URL) {
+        self.directory = directory
+    }
+
+    static var standard: ProfileBackgroundImageFiles {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return ProfileBackgroundImageFiles(directory: caches.appendingPathComponent("ProfileBackgrounds", isDirectory: true))
+    }
+
+    /// "<id>@v<asset_version>.<ext>": the id keeps only letters, digits, "-" and "_", so "@" can
+    /// only be the separator. Nil when the item has no path or no usable id.
+    static func fileName(for item: ProfileBackgroundCatalogItem) -> String? {
+        guard let path = item.objectPath else { return nil }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        let id = String(item.id.unicodeScalars.filter { $0.isASCII && allowed.contains($0) })
+        guard !id.isEmpty else { return nil }
+        let ext = (path as NSString).pathExtension.lowercased()
+        return "\(id)@v\(item.assetVersion).\(ext.isEmpty ? "img" : ext)"
+    }
+
+    /// Of the files present, those that are not one of the names to keep.
+    static func namesToRemove(present: [String], keeping keep: Set<String>) -> [String] {
+        present.filter { !keep.contains($0) }.sorted()
+    }
+
+    func read(_ item: ProfileBackgroundCatalogItem) -> Data? {
+        guard let name = Self.fileName(for: item) else { return nil }
+        return try? Data(contentsOf: directory.appendingPathComponent(name))
+    }
+
+    /// Stores the image and removes any other version of the same background.
+    @discardableResult
+    func write(_ data: Data, for item: ProfileBackgroundCatalogItem) -> Bool {
+        guard let name = Self.fileName(for: item) else { return false }
+        do {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: directory.appendingPathComponent(name), options: .atomic)
+        } catch {
+            return false
+        }
+        let prefix = String(name[..<name.firstIndex(of: "@")!]) + "@"
+        for other in presentNames() where other != name && other.hasPrefix(prefix) {
+            try? fileManager.removeItem(at: directory.appendingPathComponent(other))
+        }
+        return true
+    }
+
+    /// Keeps only the files for these items (the backgrounds the profiles use).
+    func retainOnly(_ items: [ProfileBackgroundCatalogItem]) {
+        let keep = Set(items.compactMap(Self.fileName(for:)))
+        for name in Self.namesToRemove(present: presentNames(), keeping: keep) {
+            try? fileManager.removeItem(at: directory.appendingPathComponent(name))
+        }
+    }
+
+    func removeAll() {
+        try? fileManager.removeItem(at: directory)
+    }
+
+    func presentNames() -> [String] {
+        (try? fileManager.contentsOfDirectory(atPath: directory.path)) ?? []
     }
 }
 
@@ -1370,50 +1662,15 @@ final class ProfileBackgroundCatalogStore: ObservableObject {
     private var hasLoaded = false
     private var attempts = 0
 
-    private static let cacheKey = "nuvio.tv.profileBackgroundCatalog.v1"
+    private static let cacheKey = "nuvio.tv.profileBackgroundCatalog.v2"
+    private static let legacyCacheKey = "nuvio.tv.profileBackgroundCatalog.v1"
     private static let storageDirectoryName = "profileBackgroundCatalog"
     private static let maxAttempts = 3
 
-    static let defaultPresets: [ProfileBackgroundCatalogItem] = [
-        ProfileBackgroundCatalogItem(
-            id: "open_road",
-            displayName: "Open Road",
-            storagePath: "open_road.png",
-            portraitStoragePath: nil,
-            assetVersion: 1
-        ),
-        ProfileBackgroundCatalogItem(
-            id: "sunlit_coast",
-            displayName: "Sunlit Coast",
-            storagePath: "sunlit_coast.png",
-            portraitStoragePath: nil,
-            assetVersion: 1
-        ),
-        ProfileBackgroundCatalogItem(
-            id: "teal_horizon",
-            displayName: "Teal Horizon",
-            storagePath: "teal_horizon.png",
-            portraitStoragePath: nil,
-            assetVersion: 1
-        ),
-        ProfileBackgroundCatalogItem(
-            id: "neon_pulse",
-            displayName: "Neon Pulse",
-            storagePath: "neon_pulse.png",
-            portraitStoragePath: nil,
-            assetVersion: 1
-        ),
-        ProfileBackgroundCatalogItem(
-            id: "midnight_nebula",
-            displayName: "Midnight Nebula",
-            storagePath: "midnight_nebula.png",
-            portraitStoragePath: nil,
-            assetVersion: 1
-        )
-    ]
-
     private init() {
-        apply(Self.defaultPresets)
+        // v1 also held five built-in presets the server does not have, so it is dropped unread.
+        LargePayloadStore.remove(key: Self.legacyCacheKey, directory: Self.storageDirectoryName)
+        UserDefaults.standard.removeObject(forKey: Self.legacyCacheKey)
         hydrateFromCache()
     }
 
@@ -1440,17 +1697,10 @@ final class ProfileBackgroundCatalogStore: ObservableObject {
         Task { await load() }
     }
 
+    /// The picker lists exactly what the server's catalog has.
     private func apply(_ catalog: [ProfileBackgroundCatalogItem]) {
-        var merged = Self.defaultPresets
-        for item in catalog {
-            if let idx = merged.firstIndex(where: { $0.id == item.id }) {
-                merged[idx] = item
-            } else {
-                merged.append(item)
-            }
-        }
-        items = merged
-        byId = Dictionary(merged.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        items = catalog
+        byId = Dictionary(catalog.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     private func load() async {
@@ -1497,15 +1747,31 @@ final class ProfileBackgroundCatalogStore: ObservableObject {
         }
     }
 
-    func item(for id: String?) -> ProfileBackgroundCatalogItem? {
-        guard let id = id?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return nil }
-        return byId[id]
+    /// Signed addresses for the catalog's images, in memory only.
+    @Published private(set) var signing = ProfileBackgroundSigning.State()
+    private var didLogMissingSession = false
+
+    /// Ids a stored background may be found under: its own, then the server's spelling of the
+    /// retired built-in presets ("open_road" is "open-road" in the catalog).
+    nonisolated static func catalogIDCandidates(for id: String) -> [String] {
+        let dashed = id.replacingOccurrences(of: "_", with: "-")
+        return dashed == id ? [id] : [id, dashed]
     }
 
+    func item(for id: String?) -> ProfileBackgroundCatalogItem? {
+        guard let id = id?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return nil }
+        for candidate in Self.catalogIDCandidates(for: id) {
+            if let item = byId[candidate] { return item }
+        }
+        return nil
+    }
+
+    /// A catalog background's image is its signed address while one is valid (nil until it is
+    /// signed); any other id that is itself a web address is returned as it is.
     func imageURL(for id: String?) -> URL? {
         guard let id = id?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return nil }
-        if let catalogURL = item(for: id)?.imageURL {
-            return catalogURL
+        if let item = item(for: id) {
+            return signing.url(for: item.id, now: Date())
         }
         guard let url = URL(string: id),
               let scheme = url.scheme?.lowercased(),
@@ -1528,6 +1794,143 @@ final class ProfileBackgroundCatalogStore: ObservableObject {
             return imageURL(for: bgId)
         }
         return nil
+    }
+
+    /// Asks the server to sign a catalog background's image when it has no valid signed address.
+    /// Only the signed-in session may ask: without one (or with one past its expiry, until the
+    /// account sync renews it) nothing is requested, and no other key is ever used. The first
+    /// refusal stops signing for the rest of the session.
+    func ensureSignedURL(for id: String?) async {
+        guard let item = item(for: id), let path = item.objectPath else { return }
+        let requestedAt = Date()
+        guard signing.shouldRequest(item.id, now: requestedAt) else { return }
+        guard let session = SessionStore().load(), !session.accessToken.isEmpty, !session.isExpired else {
+            if !didLogMissingSession {
+                didLogMissingSession = true
+                print("[ProfileBackground] No valid signed-in session: background images are not requested.")
+            }
+            return
+        }
+        let apiBase = AuthConfig.normalizedAPIBaseURL
+        guard let url = ProfileBackgroundSigning.signRequestURL(apiBase: apiBase, path: path) else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(AuthConfig.apiKey, forHTTPHeaderField: "apikey")
+        request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = ProfileBackgroundSigning.requestBody
+
+        signing.begin(item.id)
+        let outcome: ProfileBackgroundSigning.Outcome
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            outcome = ProfileBackgroundSigning.outcome(status: status, apiBase: apiBase, responseData: data)
+        } catch {
+            outcome = .unavailable
+        }
+        signing.finish(item.id, outcome: outcome, requestedAt: requestedAt)
+        if case .refused(let status) = outcome {
+            // Nothing this session may not fetch stays on screen or on disk.
+            imageFiles.removeAll()
+            decodedImages.removeAllObjects()
+            print("[ProfileBackground] The server refused to sign background images for this session (HTTP \(status)); they stay hidden until the next launch.")
+        }
+    }
+
+    // MARK: Images
+
+    private let imageFiles = ProfileBackgroundImageFiles.standard
+    /// Decoded images; tvOS may empty this under memory pressure, and they are read from disk again.
+    private let decodedImages: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+    private var imageLoads: [String: Task<UIImage?, Never>] = [:]
+
+    /// The catalog background shown from the image store: nil when a custom web address takes
+    /// precedence, the id is not in the catalog, or the image is animated (shown by address).
+    func storedImageItem(backgroundUrl: String?, backgroundId: String?) -> ProfileBackgroundCatalogItem? {
+        if let custom = backgroundUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty,
+           let url = URL(string: custom), let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https", url.host != nil {
+            return nil
+        }
+        guard let item = item(for: backgroundId), let path = item.objectPath,
+              (path as NSString).pathExtension.lowercased() != "gif" else { return nil }
+        return item
+    }
+
+    /// The decoded image if it is already in memory.
+    func cachedImage(for item: ProfileBackgroundCatalogItem) -> UIImage? {
+        guard let name = ProfileBackgroundImageFiles.fileName(for: item) else { return nil }
+        return decodedImages.object(forKey: name as NSString)
+    }
+
+    /// The background's image: from memory, else from disk, else signed and downloaded once with
+    /// the signed-in session and stored. Nil while that is impossible (no session, refused, offline).
+    func image(for item: ProfileBackgroundCatalogItem) async -> UIImage? {
+        guard let name = ProfileBackgroundImageFiles.fileName(for: item) else { return nil }
+        if let image = decodedImages.object(forKey: name as NSString) { return image }
+        guard signing.refusedStatus == nil else { return nil }
+        if let load = imageLoads[name] { return await load.value }
+        let load = Task { await self.loadImage(item, name: name) }
+        imageLoads[name] = load
+        let image = await load.value
+        imageLoads[name] = nil
+        return image
+    }
+
+    /// Loads every profile's background ahead of the first switch, and drops stored images no
+    /// profile uses any more.
+    func prepareImages(forBackgroundIds ids: [String]) async {
+        let unique = Array(Set(ids))
+        let items = unique.compactMap { item(for: $0) }
+        // Prune only when every id is known, so a catalog that has not loaded yet deletes nothing.
+        if items.count == unique.count {
+            let files = imageFiles
+            let retained = items.filter { storedImageItem(backgroundUrl: nil, backgroundId: $0.id) != nil }
+            await Task.detached(priority: .utility) { files.retainOnly(retained) }.value
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for item in items where storedImageItem(backgroundUrl: nil, backgroundId: item.id) != nil {
+                group.addTask { _ = await self.image(for: item) }
+            }
+        }
+    }
+
+    private func loadImage(_ item: ProfileBackgroundCatalogItem, name: String) async -> UIImage? {
+        let files = imageFiles
+        if let image = await Task.detached(priority: .userInitiated, operation: {
+            files.read(item).flatMap(Self.decode)
+        }).value {
+            remember(image, name: name)
+            return image
+        }
+
+        await ensureSignedURL(for: item.id)
+        guard let url = signing.url(for: item.id, now: Date()) else { return nil }
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              signing.refusedStatus == nil else { return nil }
+        guard let image = await Task.detached(priority: .userInitiated, operation: { Self.decode(data) }).value else {
+            return nil
+        }
+        _ = await Task.detached(priority: .utility) { files.write(data, for: item) }.value
+        remember(image, name: name)
+        return image
+    }
+
+    private func remember(_ image: UIImage, name: String) {
+        let pixels = image.size.width * image.scale * image.size.height * image.scale
+        decodedImages.setObject(image, forKey: name as NSString, cost: Int(pixels * 4))
+    }
+
+    /// Decoded off the main thread, so showing the image does not stall the focus animation.
+    nonisolated static func decode(_ data: Data) -> UIImage? {
+        UIImage(data: data)?.preparingForDisplay()
     }
 }
 
