@@ -83,3 +83,78 @@ struct SWDiagAudioMarkerSourceTests {
         #expect(marker == 16.11)
     }
 }
+
+/// The host's time-tick starvation hold after a seek whose new data was late. The demux loop
+/// republished its own `rebuffering = false` on its next iteration, which dropped the hold while the
+/// synchronizer stayed stopped: no resume ever ran, and playback sat at rate 0 until pause/play.
+@Suite("SW starvation hold ownership")
+struct SWStarvationHoldTests {
+
+    @Test("A pump write of false does not drop a hold the host took")
+    func pumpFalseKeepsHostHold() {
+        let diag = SWPlaybackDiagState()
+        #expect(diag.setRebuffering(true, generation: 0, byHost: true))
+        diag.update(lastAudioPts: 113.2, parked: 84, rebuffering: false, generation: 0)
+        #expect(diag.snapshot.rebuffering)
+    }
+
+    @Test("The host's own resume ends its hold, and the pump owns the flag again")
+    func hostResumeEndsHold() {
+        let diag = SWPlaybackDiagState()
+        diag.setRebuffering(true, generation: 0, byHost: true)
+        #expect(diag.setRebuffering(false, generation: 0))
+        #expect(!diag.snapshot.rebuffering)
+        diag.update(lastAudioPts: 120, parked: 1, rebuffering: true, generation: 0)
+        #expect(diag.snapshot.rebuffering)
+        diag.update(lastAudioPts: 121, parked: 1, rebuffering: false, generation: 0)
+        #expect(!diag.snapshot.rebuffering)
+    }
+
+    @Test("A pump resume through setRebuffering also ends a host hold")
+    func pumpResumeEndsHostHold() {
+        let diag = SWPlaybackDiagState()
+        diag.setRebuffering(true, generation: 0, byHost: true)
+        // The pump synced the hold into its local and resumed the clock itself.
+        #expect(diag.setRebuffering(false, generation: 0))
+        diag.update(lastAudioPts: 121, parked: 1, rebuffering: false, generation: 0)
+        #expect(!diag.snapshot.rebuffering)
+    }
+
+    @Test("A seek's flush ends a host hold")
+    func flushEndsHostHold() {
+        let diag = SWPlaybackDiagState()
+        diag.setRebuffering(true, generation: 0, byHost: true)
+        diag.audioFlushed(generation: 1)
+        #expect(!diag.snapshot.rebuffering)
+        diag.update(lastAudioPts: 5, parked: 0, rebuffering: false, generation: 1)
+        #expect(!diag.snapshot.rebuffering)
+    }
+
+    @Test("A pump-owned hold still follows the pump")
+    func pumpHoldUnchanged() {
+        let diag = SWPlaybackDiagState()
+        diag.update(lastAudioPts: 10, parked: 0, rebuffering: true, generation: 0)
+        #expect(diag.snapshot.rebuffering)
+        diag.update(lastAudioPts: 12, parked: 0, rebuffering: false, generation: 0)
+        #expect(!diag.snapshot.rebuffering)
+    }
+
+    @Test("Once the hold is held, a recovered audio lead releases it")
+    func recoveredLeadResumes() {
+        let action = SWSoftwareClockStarvationPolicy.action(
+            clockArmed: true, isPlaying: true, seekInFlight: false, sourceExhausted: false,
+            hasAudio: true, rebuffering: true, now: 100, lastMediaProgressAt: 99,
+            videoFrameGeneration: 5, rebufferVideoFrameGeneration: 5, audioLead: 4.04)
+        #expect(action == .resume)
+    }
+
+    @Test("A stopped clock whose hold was cleared elsewhere is restarted; others are left alone")
+    func orphanedHoldRestart() {
+        typealias P = SWSoftwareClockStarvationPolicy
+        #expect(P.shouldRestartOrphanedHold(holdPausedClock: true, rebuffering: false, seekInFlight: false, clockRate: 0))
+        #expect(!P.shouldRestartOrphanedHold(holdPausedClock: true, rebuffering: true, seekInFlight: false, clockRate: 0))
+        #expect(!P.shouldRestartOrphanedHold(holdPausedClock: true, rebuffering: false, seekInFlight: true, clockRate: 0))
+        #expect(!P.shouldRestartOrphanedHold(holdPausedClock: true, rebuffering: false, seekInFlight: false, clockRate: 1))
+        #expect(!P.shouldRestartOrphanedHold(holdPausedClock: false, rebuffering: false, seekInFlight: false, clockRate: 0))
+    }
+}
