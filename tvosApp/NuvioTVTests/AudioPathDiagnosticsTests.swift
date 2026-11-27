@@ -136,6 +136,54 @@ final class AudioPathDiagnosticsTests: XCTestCase {
             .warning?.hasPrefix("the engine kept the channel-bridge path") == true)
     }
 
+    // MARK: route
+
+    private let hdmiMAT = D.RouteFacts(port: "HDMIOutput", maxChannels: 32, outputChannels: 32)
+    private let hdmiLPCM = D.RouteFacts(port: "HDMIOutput", maxChannels: 8, outputChannels: 8)
+
+    /// Seen on device: Apple TV Spatial Audio off left the HDMI route at 8 channels, and the soundbar
+    /// showed LPCM 7.1 for a `spatial-pcm` 9.1.6 bed.
+    func testSpatialPCMOnAnEightChannelRouteWarnsAboutAppleTVSpatialAudio() {
+        var i = input(trueHDAtmos, delivery: .bridged, pipeline: "TRUEHD Atmos → PCM 9.1.6")
+        i.route = hdmiLPCM
+        let report = D.report(i)
+        XCTAssertEqual(report.path, .spatialPCM)
+        XCTAssertTrue(report.message.contains("route=HDMIOutput routeMax=8 routeOut=8"))
+        XCTAssertTrue(report.warning?.contains("folds it to 7.1 PCM") == true)
+        XCTAssertTrue(report.warning?.contains("Apple TV Settings > Audio > Spatial Audio") == true)
+    }
+
+    func testSpatialPCMOnAMATCapableRouteHasNoWarning() {
+        var i = input(dtsX, delivery: .bridged, pipeline: "DTS:X → PCM 9.1.6")
+        i.route = hdmiMAT
+        let report = D.report(i)
+        XCTAssertNil(report.warning)
+        XCTAssertTrue(report.message.contains("route=HDMIOutput routeMax=32 routeOut=32"))
+    }
+
+    func testRouteWarningCoversTheSystemAtmosBedButNotOtherPaths() {
+        var joc = input(eac3Atmos, delivery: .bridged, pipeline: "eac3 Atmos → PCM 7.1.4 (system decoder)")
+        joc.route = hdmiLPCM
+        XCTAssertNotNil(D.report(joc).warning)
+
+        var apac = input(trueHDAtmos, delivery: .bridged, pipeline: "TrueHD Atmos → APAC 9.1.6")
+        apac.route = D.RouteFacts(port: "AirPlay", maxChannels: 2, outputChannels: 2)
+        XCTAssertNil(D.report(apac).warning, "APAC travels compressed; the route's PCM channel count does not apply")
+
+        var bridge = input(plainTrueHD, delivery: .bridged, pipeline: "TrueHD → FLAC bridge")
+        bridge.route = hdmiLPCM
+        XCTAssertNil(D.report(bridge).warning)
+
+        XCTAssertFalse(D.RouteFacts(port: "HDMIOutput", maxChannels: 0, outputChannels: 0).foldsHeights)
+    }
+
+    func testShapingWarningTakesPrecedenceOverTheRouteWarning() {
+        var i = input(trueHDAtmos, delivery: .bridged, pipeline: "TrueHD → PCM bridge (shaped)",
+                      shaping: AudioShaping(loudnessTargetLUFS: -24))
+        i.route = hdmiLPCM
+        XCTAssertTrue(D.report(i).warning?.contains("audio shaping") == true)
+    }
+
     func testRequestedDescriptions() {
         XCTAssertEqual(D.describe(.off), "off")
         XCTAssertEqual(D.describe(.render(.l916)), "render(9.1.6)")

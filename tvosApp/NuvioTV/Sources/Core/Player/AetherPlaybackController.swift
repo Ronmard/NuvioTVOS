@@ -4772,6 +4772,19 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
         .store(in: &cancellables)
 
+        // The route can gain or lose channels mid-session (Apple TV Spatial Audio toggled, the sink
+        // switching between LPCM and Dolby MAT) without the engine's own facts changing.
+        let session = AVAudioSession.sharedInstance()
+        Publishers.Merge(
+            NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification, object: session),
+            NotificationCenter.default.publisher(for: AVAudioSession.renderingCapabilitiesChangeNotification, object: session)
+        )
+        .debounce(for: .milliseconds(400), scheduler: DispatchQueue.main)
+        .sink { [weak self] _ in
+            self?.logAudioPathIfChanged()
+        }
+        .store(in: &cancellables)
+
         engine.$subtitleTracks
             .receive(on: DispatchQueue.main)
             .sink { [weak self] tracks in
@@ -5883,7 +5896,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             shaping: currentAudioShaping(),
             osSupportsRendering: SpatialAudioSettings.isSupported,
             trueHDTraitBuiltIn: AetherEngine.OptionalComponent.trueHDObjectAudio.isBuiltIn,
-            dtsxTraitBuiltIn: AetherEngine.OptionalComponent.dtsxObjectAudio.isBuiltIn
+            dtsxTraitBuiltIn: AetherEngine.OptionalComponent.dtsxObjectAudio.isBuiltIn,
+            route: Self.currentAudioRouteFacts()
         ))
         guard report.message != lastAudioPathLogMessage else { return }
         lastAudioPathLogMessage = report.message
@@ -5891,6 +5905,18 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             source: "AudioPath",
             message: report.message,
             systemLogLevel: report.warning == nil ? .notice : .warning
+        )
+    }
+
+    /// The output route for the audio-path line: port type (never the user-visible port name) and the
+    /// channel counts the session offers.
+    private static func currentAudioRouteFacts() -> AudioPathDiagnostics.RouteFacts? {
+        let session = AVAudioSession.sharedInstance()
+        let port = session.currentRoute.outputs.first?.portType.rawValue ?? "none"
+        return AudioPathDiagnostics.RouteFacts(
+            port: port,
+            maxChannels: session.maximumOutputNumberOfChannels,
+            outputChannels: session.outputNumberOfChannels
         )
     }
 

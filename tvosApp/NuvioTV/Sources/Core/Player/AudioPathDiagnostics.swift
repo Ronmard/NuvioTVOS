@@ -85,6 +85,21 @@ enum AudioPathDiagnostics {
         var osSupportsRendering: Bool
         var trueHDTraitBuiltIn: Bool
         var dtsxTraitBuiltIn: Bool
+        /// The output route the system reports, nil where there is no audio session (tests, macOS).
+        var route: RouteFacts? = nil
+    }
+
+    /// `AVAudioSession`'s view of the output. On HDMI, `maxChannels` is the number that decides
+    /// whether a rendered bed keeps its heights: tvOS offers 32 when it can wrap multichannel PCM as
+    /// Dolby MAT (Apple TV Spatial Audio on, an Atmos sink), and 8 when it cannot, in which case a
+    /// 9.1.6 bed is folded to 7.1 PCM before it leaves the box.
+    struct RouteFacts: Equatable {
+        var port: String
+        var maxChannels: Int
+        var outputChannels: Int
+
+        /// A PCM bed with heights needs more than the eight channels of plain HDMI LPCM.
+        var foldsHeights: Bool { maxChannels > 0 && maxChannels <= 8 }
     }
 
     struct Report: Equatable {
@@ -163,6 +178,7 @@ enum AudioPathDiagnostics {
         let (path, bed) = classify(delivery: input.delivery, pipeline: input.pipeline)
         let source = input.track?.spatialSource
         let warning = spatialWarning(input: input, path: path, source: source)
+            ?? routeWarning(route: input.route, path: path, bed: bed)
 
         var fields: [String] = ["path=\(path.rawValue)"]
         if let bed { fields.append("bed=\(bed)") }
@@ -181,9 +197,23 @@ enum AudioPathDiagnostics {
         fields.append("pipeline=\"\(input.pipeline ?? "")\"")
         fields.append("shaping=\"\(input.shaping.summary)\"")
         fields.append("traits=truehd:\(input.trueHDTraitBuiltIn ? "on" : "off"),dtsx:\(input.dtsxTraitBuiltIn ? "on" : "off")")
+        if let route = input.route {
+            fields.append("route=\(route.port) routeMax=\(route.maxChannels) routeOut=\(route.outputChannels)")
+        }
         var message = "audio " + fields.joined(separator: " ")
         if let warning { message += " WARNING: \(warning)" }
         return Report(path: path, bedLayout: bed, warning: warning, message: message)
+    }
+
+    /// A rendered PCM bed (or the system decoder's Atmos bed) on a route of eight channels or fewer is
+    /// folded to 7.1 by tvOS: the log says spatial, the soundbar shows LPCM 7.1 and plays no heights.
+    /// Seen on device with Apple TV Spatial Audio off (route max=8; max=32 once it was on).
+    private static func routeWarning(route: RouteFacts?, path: Path, bed: String?) -> String? {
+        guard let route, route.foldsHeights,
+              path == .spatialPCM || path == .systemAtmosDecoder else { return nil }
+        return "the \(bed ?? "rendered") bed reaches a \(route.port) route of \(route.maxChannels) channels, "
+            + "so tvOS folds it to 7.1 PCM and the heights are lost. Likely cause: Spatial Audio is off in "
+            + "Apple TV Settings > Audio > Spatial Audio (turn it on for Dolby MAT / Atmos)."
     }
 
     private static func spatialWarning(input: Input, path: Path, source: SpatialSource?) -> String? {

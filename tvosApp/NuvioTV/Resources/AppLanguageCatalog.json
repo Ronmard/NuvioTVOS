@@ -32037,7 +32037,7 @@
     "tvos_settings_trakt_watch_stats_subtitle": "Watched activity returned from your Trakt account",
     "tvos_settings_traktlistid": "traktListId",
     "tvos_settings_truehd_spatial_audio": "Atmos & DTS:X Spatial Audio (Beta)",
-    "tvos_settings_truehd_spatial_audio_subtitle": "Render TrueHD Atmos and DTS:X to 9.1.6: lossless PCM over HDMI, APAC over AirPlay. Requires tvOS 26+ and AetherEngine; applies to the next playback.",
+    "tvos_settings_truehd_spatial_audio_subtitle": "Render TrueHD Atmos and DTS:X to 9.1.6: lossless PCM over HDMI, APAC over AirPlay. Requires tvOS 26+ and AetherEngine; applies to the next playback. Turn on Spatial Audio in Apple TV Settings > Audio, or HDMI gets only 7.1.",
     "tvos_settings_turn_off_pin_protection": "Turn Off PIN Protection",
     "tvos_settings_type_or_pick_an_emoji": "Type or pick an emoji",
     "tvos_settings_unable_to_start_account_linking": "Unable to start account linking.",
