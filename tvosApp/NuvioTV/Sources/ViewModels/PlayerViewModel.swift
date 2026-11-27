@@ -503,6 +503,10 @@ class PlayerViewModel: ObservableObject {
     private var preResolvedNextEpisodeTask: Task<PreparedNextStream?, Never>?
     private var preResolvedNextEpisodeId: String?
     private var preResolvedNextStream: PreparedNextStream?
+    /// When `preResolvedNextStream` was resolved; a preparation older than 15 minutes is re-resolved.
+    private var preResolvedNextStreamAt: Date?
+    /// Prepares the next episode at "Prepare Next Episode At" (default 70 %) of the current one.
+    private var prepareGate = NextEpisodePrepareGate(percent: NextEpisodePrepareGate.defaultPercent)
     private var preResolvedStreamWarmToken: UUID?
     /// While a next-episode resolver is outstanding, engine polls still describe
     /// the previous episode and must not mark that old frame as the new load.
@@ -2302,6 +2306,8 @@ class PlayerViewModel: ObservableObject {
         reconcileContentWarningsForCurrentItem()
         autoPlayNextEnabled = autoPlayEnabled
         autoPlayNextCountdownSeconds = max(1, autoPlayCountdownSeconds)
+        prepareGate = NextEpisodePrepareGate(percent: NextEpisodePrepareGate.sanitized(
+            ProfileSettings.current.object(forKey: SettingsKey.prepareNextEpisodePercent) as? Int))
         resolveNextStream = resolver
         self.allowsManualEpisodeSelection = allowsManualEpisodeSelection
         self.isCurrentPlayerSurface = isCurrentPlayerSurface
@@ -2476,6 +2482,15 @@ class PlayerViewModel: ObservableObject {
     /// Re-evaluated on every poll tick: shows the card with Skip Ending (when
     /// IntroDB has an outro) and auto-hides it like the Skip Intro card.
     private func updateNextEpisodeState() {
+        let prepareAction = prepareGate.observe(
+            position: time.current,
+            duration: time.duration,
+            isPlaying: status == .playing,
+            now: Date()
+        )
+        if prepareAction == .discard {
+            discardPreResolvedNextEpisodeBelowMark()
+        }
         guard allowsManualEpisodeSelection,
               let next = nextEpisode,
               !isStandalonePlaybackSession,
@@ -2494,7 +2509,7 @@ class PlayerViewModel: ObservableObject {
             return
         }
 
-        if shouldPreResolveNextEpisodeStream {
+        if prepareAction == .prepare || shouldPreResolveNextEpisodeStream {
             preResolveNextEpisodeStreamIfNeeded(for: next)
         }
 
@@ -2629,6 +2644,7 @@ class PlayerViewModel: ObservableObject {
                 return nil
             }
             self.preResolvedNextStream = prepared
+            self.preResolvedNextStreamAt = prepared == nil ? nil : Date()
             if let prepared {
                 let token = UUID()
                 self.preResolvedStreamWarmToken = token
@@ -2677,6 +2693,15 @@ class PlayerViewModel: ObservableObject {
         }
     }
 
+    /// A seek (or jump) back below the prepare mark drops the preparation; crossing the mark again
+    /// prepares again. Never during a transition, which owns the preparation by then.
+    private func discardPreResolvedNextEpisodeBelowMark() {
+        guard !isAdvanceInFlight, !isAdvancingEpisode, !isAwaitingStreamStart,
+              preResolvedNextEpisodeId != nil else { return }
+        print("[NextEpisode] Seek back below the prepare mark: dropping the prepared next episode")
+        cancelPreResolvedNextEpisode()
+    }
+
     private func cancelPreResolvedNextEpisode() {
         if let url = preResolvedNextStream?.url {
             AetherEngine.discardPrewarmedSource(url: url)
@@ -2684,6 +2709,7 @@ class PlayerViewModel: ObservableObject {
         preResolvedNextEpisodeTask?.cancel()
         preResolvedNextEpisodeTask = nil
         preResolvedNextStream = nil
+        preResolvedNextStreamAt = nil
         preResolvedNextEpisodeId = nil
         if let token = preResolvedStreamWarmToken {
             preResolvedStreamWarmToken = nil
@@ -3039,8 +3065,17 @@ class PlayerViewModel: ObservableObject {
         // lingering playback phase or EOF events while resolving the next stream.
         engine.pausePlayback()
 
-        let preResolved = (preResolvedNextEpisodeId == next.id) ? preResolvedNextStream : nil
-        let inFlightResolution = (preResolvedNextEpisodeId == next.id) ? preResolvedNextEpisodeTask : nil
+        var preResolved = (preResolvedNextEpisodeId == next.id) ? preResolvedNextStream : nil
+        var inFlightResolution = (preResolvedNextEpisodeId == next.id) ? preResolvedNextEpisodeTask : nil
+        if let stale = preResolved,
+           NextEpisodePrepareGate.isStale(preparedAt: preResolvedNextStreamAt, now: Date()) {
+            // Debrid and add-on links expire: resolve again rather than start on an old link. The
+            // finished background task would hand back the same link, so it is dropped too.
+            print("[NextEpisode] Prepared link is older than 15 minutes: resolving it again")
+            AetherEngine.discardPrewarmedSource(url: stale.url)
+            preResolved = nil
+            inFlightResolution = nil
+        }
 
         // Mark the finishing episode watched. With Trakt selected its scrobble
         // history produces the remote Next Up entry; Nuvio Sync keeps the
@@ -5362,6 +5397,9 @@ class PlayerViewModel: ObservableObject {
         screensaverDebugLog("[ScreensaverDebug][PlayerVM] seek(to: \(seconds), exact: \(exact)) called: target=\(target), prevCurrent=\(time.current), duration=\(duration)")
         engine.seekToMs(Int64(target * 1000), exact: exact)
         recordCommittedSeek(to: target, previous: prevCurrent, duration: duration)
+        if prepareGate.noteSeek(to: target, duration: duration) == .discard {
+            discardPreResolvedNextEpisodeBelowMark()
+        }
     }
 
     static func watchPartySeekMilliseconds(_ seconds: Double) -> Int64? {
